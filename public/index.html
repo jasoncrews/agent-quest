@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Quest — Claude Code Visualizer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="toolbar">
+        <span class="brand">▲ AGENT&nbsp;QUEST</span>
+
+        <label class="ctl">PROJECT
+          <select id="projectSel"></select>
+        </label>
+
+        <label class="ctl" id="sessionWrap">SESSION
+          <select id="sessionSel"></select>
+        </label>
+
+        <span class="seg" role="group" aria-label="mode">
+          <button id="modeReplay" class="segbtn on">REPLAY</button>
+          <button id="modeLive" class="segbtn">● LIVE</button>
+        </span>
+
+        <span class="transport" id="transport">
+          <button id="btnRestart" title="Restart">⏮</button>
+          <button id="btnPlay" title="Play/Pause">⏸</button>
+          <label class="ctl">SPD
+            <select id="speedSel">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+            </select>
+          </label>
+          <input id="scrub" type="range" min="0" max="100" value="0" />
+        </span>
+
+        <button id="btnMute" class="ico" title="Sound on/off">🔇</button>
+      </header>
+
+      <div id="stage">
+        <canvas id="screen" width="256" height="240"></canvas>
+      </div>
+
+      <footer id="statusbar">
+        <span id="stStatus">Booting…</span>
+        <span id="stRight"></span>
+      </footer>
+    </div>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

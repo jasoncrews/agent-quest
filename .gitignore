@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+
+# Local Claude Code config (personal, machine-specific)
+.claude/settings.local.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS cruft
+.DS_Store
+Thumbs.db
