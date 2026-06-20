@@ -7,7 +7,14 @@
 import { drawText, drawTextShadow, textWidth } from "./font.js";
 import { drawSprite, drawSpriteOutlined, SPR, PAL } from "./sprites.js";
 import * as audio from "./audio.js";
-import { agentInfo, ITEM_FOR_CAT } from "./registry.js";
+import {
+  agentInfo,
+  ITEM_FOR_CAT,
+  toolIcons,
+  agentCanUseSkills,
+  ICON_FOR_CAT,
+  CAT_LABEL,
+} from "./registry.js";
 import { api, openLive } from "./net.js";
 
 // ---- virtual screen geometry ---------------------------------------------
@@ -735,6 +742,253 @@ function tickEngine(dt) {
 }
 
 // ---------------------------------------------------------------------------
+// Agent roster subscreen — a movie-credits scroll of every available agent
+// (built-in + global + project) with the tools and skills it can reach. Data
+// comes from /api/agents; agents/skills used in the loaded quest are starred.
+// ---------------------------------------------------------------------------
+
+const menu = {
+  open: false,
+  paused: false,
+  scroll: 0, // px scrolled up from the start
+  speed: 20, // px / second
+  catalog: null, // { agents, skills, repoPath } from /api/agents
+  reel: null, // { rows, contentH } laid-out render rows
+  project: "",
+};
+
+async function loadCatalog(project) {
+  menu.catalog = null;
+  menu.reel = null;
+  menu.project = project;
+  try {
+    const r = await api.agents(project);
+    if (menu.project === project) {
+      menu.catalog = r;
+      menu.reel = null; // force a rebuild with fresh data
+    }
+  } catch (e) {
+    if (menu.project === project) menu.catalog = { agents: [], skills: [], error: e.message };
+  }
+}
+
+// What ran in the currently-loaded quest (for the ★ highlights).
+function computeUsage() {
+  const agents = new Map();
+  const skills = new Map();
+  const list = engine.mode === "live" ? [] : engine.events;
+  for (const ev of list) {
+    if (ev.kind === "agent") agents.set(ev.agentType, (agents.get(ev.agentType) || 0) + 1);
+    else if (ev.kind === "skill") skills.set(ev.skill, (skills.get(ev.skill) || 0) + 1);
+  }
+  return { agents, skills };
+}
+
+// Lay the whole reel out into a flat list of rows, each drawn at a screen-y.
+function buildReel() {
+  const rows = [];
+  let top = 0;
+  const cx = VW / 2;
+  const push = (h, draw) => {
+    rows.push({ top, h, draw });
+    top += h;
+  };
+  const gap = (h) => {
+    top += h;
+  };
+  const cen = (text, scale) => Math.round(cx - textWidth(text, scale) / 2);
+  const line = (text, scale, color, extra = 3) =>
+    push(scale * 7 + extra, (sy) => drawText(ctx, text, cen(text, scale), sy, color, scale));
+  const shadowLine = (text, scale, color, extra = 4) =>
+    push(scale * 7 + extra, (sy) => drawTextShadow(ctx, text, cen(text, scale), sy, color, scale));
+  const divider = (color = "#3a3a6a") =>
+    push(7, (sy) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(40, sy + 2, VW - 80, 1);
+    });
+  const wrapCentered = (text, color, scale = 1, maxW = VW - 36, maxLines = 3) => {
+    const words = String(text).split(/\s+/).filter(Boolean);
+    const lines = [];
+    let ln = "";
+    for (const w of words) {
+      const test = ln ? ln + " " + w : w;
+      if (textWidth(test, scale) > maxW && ln) {
+        lines.push(ln);
+        ln = w;
+        if (lines.length >= maxLines) break;
+      } else ln = test;
+    }
+    if (ln && lines.length < maxLines) lines.push(ln);
+    for (const l of lines) line(l, scale, color, 2);
+  };
+  const iconRow = (icons, step = 10, h = 11) =>
+    push(h, (sy) => {
+      let x = Math.round(cx - (icons.length * step) / 2);
+      for (const ic of icons) {
+        drawSprite(ctx, ic, x, sy, 1);
+        x += step;
+      }
+    });
+  // a centered "[icon] LABEL" row
+  const iconLabel = (icon, label, color, h = 11) =>
+    push(h, (sy) => {
+      const w = textWidth(label, 1) + 11;
+      const x = Math.round(cx - w / 2);
+      drawSprite(ctx, icon, x, sy, 1);
+      drawText(ctx, label, x + 11, sy + 1, color, 1);
+    });
+
+  const cat = menu.catalog;
+
+  // ---- title card ----
+  gap(8);
+  shadowLine("AGENT QUEST", 2, "#fcd800");
+  line("PARTY ROSTER", 1, "#bcd8ff", 4);
+  if (scene.project) line(scene.project.toUpperCase().slice(0, 28), 1, "#7c7cf0", 4);
+
+  if (!cat) {
+    gap(20);
+    line("LOADING ROSTER…", 1, "#9a9ad0");
+    menu.reel = { rows, contentH: top };
+    return;
+  }
+  if (cat.error) {
+    gap(16);
+    line("COULDN'T LOAD ROSTER", 1, "#f86868");
+    wrapCentered(cat.error, "#9a9ad0");
+    menu.reel = { rows, contentH: top };
+    return;
+  }
+
+  const usage = computeUsage();
+  line(cat.agents.length + " AGENTS  ·  " + cat.skills.length + " SKILLS", 1, "#9a9ad0", 6);
+  divider("#5050a0");
+  gap(6);
+
+  // ---- agents ----
+  let lastSource = null;
+  for (const a of cat.agents) {
+    const info = agentInfo(a.name);
+    if (a.source !== lastSource) {
+      lastSource = a.source;
+      const lbl =
+        a.source === "project"
+          ? "— PROJECT AGENTS —"
+          : a.source === "global"
+          ? "— GLOBAL AGENTS —"
+          : "— BUILT-IN AGENTS —";
+      gap(4);
+      line(lbl, 1, "#fcd800", 6);
+      gap(2);
+    }
+
+    const name = a.name.toUpperCase();
+    const nameScale = textWidth(name, 2) <= VW - 44 ? 2 : 1;
+    push(nameScale * 7 + 6, (sy) => {
+      const nx = cen(name, nameScale);
+      drawSpriteOutlined(ctx, info.sprite, Math.max(2, nx - 22), sy - 4, 1, { pal: info.pal });
+      drawTextShadow(ctx, name, nx, sy, info.pal.P, nameScale);
+    });
+
+    const sub =
+      info.role + "  ·  " + a.source.toUpperCase() + (a.model ? "  ·  " + a.model.toUpperCase() : "");
+    line(sub, 1, "#a0a0e0", 4);
+
+    const ran = usage.agents.get(a.name);
+    if (ran) line("★ RAN ×" + ran + " THIS QUEST", 1, "#fcd800", 4);
+
+    if (a.description) wrapCentered(a.description, "#8a8ac0", 1, VW - 32, 2);
+
+    // tools as item icons
+    const ti = toolIcons(a.tools);
+    line(ti.all ? "TOOLS — ALL" : "TOOLS", 1, "#68f8d8", 3);
+    iconRow(ti.icons);
+
+    // skills the agent can reach — omit the field entirely when there are none
+    if (agentCanUseSkills(a.tools) && cat.skills.length)
+      iconLabel("triforce", "SKILLS ×" + cat.skills.length, "#68f8d8");
+
+    gap(6);
+    divider();
+    gap(6);
+  }
+
+  // ---- skills section ----
+  gap(6);
+  shadowLine("SKILLS", 2, "#68f8d8");
+  gap(4);
+  if (!cat.skills.length) {
+    line("NONE INSTALLED", 1, "#6c6c8c");
+  } else {
+    for (const s of cat.skills) {
+      const nm = s.name.toUpperCase();
+      const ran = usage.skills.get(s.name) || usage.skills.get(s.name.toLowerCase());
+      iconLabel("triforce", ran ? nm + " ★" : nm, ran ? "#fcd800" : "#9ad8ff");
+      line(s.source.toUpperCase(), 1, "#5c5c8c", 3);
+      if (s.description) wrapCentered(s.description, "#7a7a9c", 1, VW - 32, 2);
+      gap(5);
+    }
+  }
+
+  // ---- item legend ----
+  gap(6);
+  divider("#5050a0");
+  line("— ITEM KEY —", 1, "#fcd800", 6);
+  for (const c of ["build", "search", "bomb", "scroll", "mcp", "quest", "agent", "skill"]) {
+    iconLabel(ICON_FOR_CAT[c], CAT_LABEL[c], "#cfcfe0");
+  }
+
+  gap(10);
+  line("▲ AGENT QUEST ▲", 1, "#58d854", 6);
+  gap(24);
+
+  menu.reel = { rows, contentH: top };
+}
+
+function updateMenu(dt) {
+  if (!menu.reel) buildReel();
+  const wrap = menu.reel.contentH + VH + 8;
+  if (!menu.paused) menu.scroll += menu.speed * dt;
+  if (menu.scroll >= wrap) menu.scroll -= wrap;
+  if (menu.scroll < 0) menu.scroll += wrap;
+}
+
+function renderMenu() {
+  ctx.fillStyle = "#05050a";
+  ctx.fillRect(0, 0, VW, VH);
+  if (!menu.reel) buildReel();
+  for (const row of menu.reel.rows) {
+    const sy = Math.round(VH - menu.scroll + row.top);
+    if (sy > VH || sy + row.h < 0) continue;
+    row.draw(sy);
+  }
+  // fixed footer hint
+  const h = 12;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, VH - h, VW, h);
+  ctx.fillStyle = "#181838";
+  ctx.fillRect(0, VH - h, VW, 1);
+  const hint = menu.paused
+    ? "PAUSED  +/- SPEED  M/ESC CLOSE"
+    : "+/- SPEED  SPACE PAUSE  M/ESC CLOSE";
+  drawText(ctx, hint, Math.round(VW / 2 - textWidth(hint, 1) / 2), VH - h + 3, "#7c7cf0", 1);
+}
+
+function openMenu() {
+  menu.open = true;
+  menu.scroll = 0;
+  menu.reel = null; // rebuild with the latest catalog + usage
+  buildReel();
+}
+function closeMenu() {
+  menu.open = false;
+}
+function toggleMenu() {
+  if (menu.open) closeMenu();
+  else openMenu();
+}
+
+// ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
 
@@ -742,9 +996,14 @@ let last = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
-  tickEngine(dt);
-  update(dt);
-  render();
+  if (menu.open) {
+    updateMenu(dt);
+    renderMenu();
+  } else {
+    tickEngine(dt);
+    update(dt);
+    render();
+  }
   updateStatus();
   requestAnimationFrame(frame);
 }
@@ -805,6 +1064,7 @@ async function boot() {
 
 async function onProjectChange() {
   const project = projectSel.value;
+  loadCatalog(project); // fire-and-forget; roster reads it lazily
   if (engine.mode === "live") {
     startLive();
     return;
@@ -853,6 +1113,7 @@ function startLive() {
   stopLive();
   engine.mode = "live";
   engine.liveQueue = [];
+  loadCatalog(projectSel.value);
   resetScene();
   scene.project = projectSel.options[projectSel.selectedIndex]?.textContent || "";
   setBanner("LIVE MODE", "WATCHING ACTIVE SESSION", "#f83838");
@@ -947,5 +1208,46 @@ el("btnMute").addEventListener("click", () => {
   audio.setEnabled(on);
   el("btnMute").textContent = on ? "🔊" : "🔇";
 });
+
+// Agent roster subscreen: button, keyboard, and wheel-scrub.
+el("btnMenu").addEventListener("click", toggleMenu);
+window.addEventListener("keydown", (e) => {
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+  if (e.key === "m" || e.key === "M") {
+    toggleMenu();
+    e.preventDefault();
+    return;
+  }
+  if (!menu.open) return;
+  if (e.key === "Escape") {
+    closeMenu();
+    e.preventDefault();
+  } else if (e.key === "ArrowUp") {
+    menu.speed = Math.min(120, menu.speed + 6);
+    e.preventDefault();
+  } else if (e.key === "ArrowDown") {
+    menu.speed = Math.max(4, menu.speed - 6);
+    e.preventDefault();
+  } else if (e.key === "+" || e.key === "=") {
+    menu.speed = Math.min(120, menu.speed + 6);
+    e.preventDefault();
+  } else if (e.key === "-" || e.key === "_") {
+    menu.speed = Math.max(4, menu.speed - 6);
+    e.preventDefault();
+  } else if (e.key === " ") {
+    menu.paused = !menu.paused;
+    e.preventDefault();
+  }
+});
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    if (!menu.open) return;
+    menu.scroll += e.deltaY * 0.5;
+    e.preventDefault();
+  },
+  { passive: false }
+);
 
 boot();

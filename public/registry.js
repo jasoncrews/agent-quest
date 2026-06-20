@@ -104,4 +104,70 @@ export const ITEM_FOR_CAT = {
   misc: { item: "rupee", sfx: "rupee", label: "TOOL" },
 };
 
+// ---------------------------------------------------------------------------
+// Tool capability -> item icon mapping (used by the agent roster subscreen).
+// Mirrors lib/parser.js toolCategory so the frontend can icon-ify a raw tool
+// allowlist taken from an agent definition's `tools:` frontmatter.
+// ---------------------------------------------------------------------------
+
+export function toolCategory(name) {
+  if (!name) return "misc";
+  if (name === "Agent" || name === "Task") return "agent";
+  if (name === "Skill") return "skill";
+  if (/^(Read|Glob|Grep|Explore|NotebookRead|ToolSearch)$/.test(name)) return "search";
+  if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(name)) return "build";
+  if (/^(Bash|PowerShell)$/.test(name)) return "bomb";
+  if (/^(WebFetch|WebSearch)$/.test(name)) return "scroll";
+  if (name.startsWith("mcp__")) return "mcp";
+  if (/^Task(Create|Update|Get|List|Output|Stop)$/.test(name)) return "quest";
+  return "misc";
+}
+
+// category -> sprite (extends ITEM_FOR_CAT with the agent-spawning "key")
+export const ICON_FOR_CAT = {
+  search: "lantern",
+  build: "sword",
+  bomb: "bomb",
+  scroll: "scroll",
+  mcp: "wand",
+  quest: "map",
+  skill: "triforce",
+  agent: "key",
+  misc: "rupee",
+};
+
+const ALL_CATS = ["search", "build", "bomb", "scroll", "mcp", "quest", "agent", "skill"];
+
+// "*" (or empty) means the agent inherits every tool. Otherwise collapse the
+// allowlist to the unique set of item icons it maps to (first-seen order).
+export function toolIcons(tools) {
+  const all = !tools || !tools.length || tools.includes("*");
+  const cats = all ? ALL_CATS.slice() : [];
+  if (!all) {
+    for (const t of tools) {
+      const c = toolCategory(t);
+      if (!cats.includes(c)) cats.push(c);
+    }
+  }
+  return { all, icons: cats.map((c) => ICON_FOR_CAT[c]) };
+}
+
+// An agent can invoke skills only if it inherits all tools or has the Skill tool.
+export function agentCanUseSkills(tools) {
+  return !tools || !tools.length || tools.includes("*") || tools.includes("Skill");
+}
+
+// Human-readable labels for the item legend at the foot of the roster.
+export const CAT_LABEL = {
+  search: "SEARCH",
+  build: "EDIT",
+  bomb: "SHELL",
+  scroll: "WEB",
+  mcp: "MCP",
+  quest: "TASK",
+  agent: "SPAWN",
+  skill: "SKILL",
+  misc: "TOOL",
+};
+
 export { COLORS };

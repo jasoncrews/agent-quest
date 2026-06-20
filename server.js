@@ -8,6 +8,7 @@
 //   GET /api/sessions?project=ID           -> sessions (cached scan, with agent/skill counts)
 //   GET /api/timeline?project=ID&session=S -> full parsed event timeline (for replay)
 //   GET /api/live?project=ID               -> SSE stream that tails the active session
+//   GET /api/agents?project=ID             -> available agents (tools/skills) for the roster
 //
 // It only ever READS ~/.claude/projects. No writes, no external network.
 
@@ -37,6 +38,7 @@ const PORT = ARGS.port || Number(process.env.PORT) || 7777;
 const HOST = ARGS.host || "127.0.0.1";
 const PROJECTS_DIR =
   ARGS.projects || path.join(os.homedir(), ".claude", "projects");
+const HOME = os.homedir();
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -199,6 +201,188 @@ async function newestSessionFile(projectId) {
     } catch {}
   }
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// Agent / skill catalog  (powers the in-canvas movie-credits roster subscreen)
+// ---------------------------------------------------------------------------
+
+// Built-in Claude Code agent types. The core agents aren't defined by files we
+// can read, so their tool sets are approximate — enough to give sensible icons.
+const BUILTIN_AGENTS = [
+  { name: "general-purpose", description: "Researches complex questions, searches for code, and executes multi-step tasks.", tools: ["*"], model: null },
+  { name: "claude", description: "Catch-all for any task that doesn't fit a more specific agent.", tools: ["*"], model: null },
+  { name: "Explore", description: "Read-only search agent for broad fan-out searches across many files.", tools: ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "ToolSearch", "NotebookRead"], model: null },
+  { name: "Plan", description: "Software architect agent for designing implementation plans.", tools: ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "ToolSearch"], model: null },
+  { name: "claude-code-guide", description: "Answers questions about Claude Code, the Agent SDK, and the Claude API.", tools: ["Glob", "Grep", "Read", "WebFetch", "WebSearch"], model: null },
+  { name: "statusline-setup", description: "Configures the Claude Code status line setting.", tools: ["Read", "Edit"], model: null },
+];
+
+// Minimal YAML-ish frontmatter parser (key: value lines between --- fences).
+function parseFrontmatter(text) {
+  const m = String(text).match(/^﻿?---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return null;
+  const lines = m[1].split(/\r?\n/);
+  const fm = {};
+  for (let i = 0; i < lines.length; i++) {
+    const mm = lines[i].match(/^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+    if (!mm) continue;
+    let v = mm[2].trim();
+    if (/^[|>][-+]?$/.test(v)) {
+      // YAML block scalar (key: | or key: >): gather the indented lines below.
+      const fold = v[0] === ">";
+      const block = [];
+      let indent = null;
+      let j = i + 1;
+      for (; j < lines.length; j++) {
+        if (lines[j].trim() === "") {
+          block.push("");
+          continue;
+        }
+        const lead = lines[j].match(/^(\s*)/)[1].length;
+        if (indent === null) indent = lead;
+        if (lead < indent) break;
+        block.push(lines[j].slice(indent));
+      }
+      i = j - 1;
+      v = block.join(fold ? " " : "\n");
+    } else if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    fm[mm[1]] = v;
+  }
+  return fm;
+}
+
+// An agent's `tools:` frontmatter -> array. Omitted or "*" means "inherits all".
+function toolList(raw) {
+  if (raw == null || raw === "") return ["*"];
+  const s = String(raw).trim();
+  if (s === "*" || /^all$/i.test(s)) return ["*"];
+  return s.replace(/^\[|\]$/g, "").split(/[,\s]+/).filter(Boolean);
+}
+
+async function readAgentDir(dir, source) {
+  let files;
+  try {
+    files = await fs.readdir(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const f of files) {
+    if (!f.endsWith(".md")) continue;
+    let text;
+    try {
+      text = await fs.readFile(path.join(dir, f), "utf8");
+    } catch {
+      continue;
+    }
+    const fm = parseFrontmatter(text);
+    if (!fm) continue;
+    out.push({
+      name: fm.name || f.replace(/\.md$/, ""),
+      description: (fm.description || "").replace(/\s+/g, " ").trim().slice(0, 240),
+      tools: toolList(fm.tools),
+      model: fm.model || null,
+      source,
+    });
+  }
+  return out;
+}
+
+async function readSkillDir(dir, source) {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const e of entries) {
+    let mdPath, fallback;
+    if (e.isDirectory()) {
+      mdPath = path.join(dir, e.name, "SKILL.md");
+      fallback = e.name;
+    } else if (e.isFile() && e.name.endsWith(".md")) {
+      mdPath = path.join(dir, e.name);
+      fallback = e.name.replace(/\.md$/, "");
+    } else continue;
+    let text;
+    try {
+      text = await fs.readFile(mdPath, "utf8");
+    } catch {
+      continue;
+    }
+    const fm = parseFrontmatter(text) || {};
+    out.push({
+      name: fm.name || fallback,
+      description: (fm.description || "").replace(/\s+/g, " ").trim().slice(0, 240),
+      source,
+    });
+  }
+  return out;
+}
+
+function readHead(file, bytes = 65536) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    const rs = createReadStream(file, { start: 0, end: bytes - 1, encoding: "utf8" });
+    rs.on("data", (d) => chunks.push(d));
+    rs.on("end", () => resolve(chunks.join("")));
+    rs.on("error", () => resolve(chunks.join("")));
+  });
+}
+
+// Session logs live in ~/.claude/projects, but agent/skill *definitions* live in
+// the real repo. Recover that repo path from a recent session's `cwd` field.
+async function repoPathForProject(projectId) {
+  const newest = await newestSessionFile(projectId);
+  if (!newest) return null;
+  const head = await readHead(newest.full);
+  const m = head.match(/"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (!m) return null;
+  try {
+    return JSON.parse('"' + m[1] + '"');
+  } catch {
+    return m[1];
+  }
+}
+
+// Merge built-in + global + project agents (project wins on name clash) and the
+// project + global skills. Used by GET /api/agents.
+async function buildCatalog(projectId) {
+  const repo = await repoPathForProject(projectId);
+
+  const agents = [];
+  const idx = new Map(); // name -> position; later (higher-priority) source wins
+  const addAgent = (a) => {
+    if (idx.has(a.name)) agents[idx.get(a.name)] = a;
+    else {
+      idx.set(a.name, agents.length);
+      agents.push(a);
+    }
+  };
+  for (const a of BUILTIN_AGENTS) addAgent({ ...a, source: "core" });
+  for (const a of await readAgentDir(path.join(HOME, ".claude", "agents"), "global")) addAgent(a);
+  if (repo) for (const a of await readAgentDir(path.join(repo, ".claude", "agents"), "project")) addAgent(a);
+
+  const skills = [];
+  const seen = new Set();
+  const addSkill = (s) => {
+    if (s.name && !seen.has(s.name)) {
+      seen.add(s.name);
+      skills.push(s);
+    }
+  };
+  if (repo) for (const s of await readSkillDir(path.join(repo, ".claude", "skills"), "project")) addSkill(s);
+  for (const s of await readSkillDir(path.join(HOME, ".claude", "skills"), "global")) addSkill(s);
+
+  const rank = { project: 0, global: 1, core: 2 };
+  agents.sort((a, b) => (rank[a.source] - rank[b.source]) || a.name.localeCompare(b.name));
+  skills.sort((a, b) => (rank[a.source] - rank[b.source]) || a.name.localeCompare(b.name));
+
+  return { repoPath: repo, agents, skills };
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +566,11 @@ const server = http.createServer(async (req, res) => {
       const project = u.searchParams.get("project");
       if (!project) return sendJSON(res, 400, { error: "project required" });
       return sendJSON(res, 200, { sessions: await listSessions(project) });
+    }
+    if (p === "/api/agents") {
+      const project = u.searchParams.get("project");
+      if (!project) return sendJSON(res, 400, { error: "project required" });
+      return sendJSON(res, 200, await buildCatalog(project));
     }
     if (p === "/api/timeline") {
       const project = u.searchParams.get("project");

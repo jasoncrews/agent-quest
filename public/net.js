@@ -13,6 +13,7 @@ export const api = {
     getJSON(
       `/api/timeline?project=${encodeURIComponent(project)}&session=${encodeURIComponent(session)}`
     ),
+  agents: (project) => getJSON(`/api/agents?project=${encodeURIComponent(project)}`),
 };
 
 // Open the live SSE stream. Returns the EventSource (call .close() to stop).
