@@ -989,6 +989,164 @@ function toggleMenu() {
 }
 
 // ---------------------------------------------------------------------------
+// ALL-projects dashboard — a cross-project overview that polls /api/overview
+// and drills into a project's live overworld on click.
+// ---------------------------------------------------------------------------
+
+const dash = {
+  open: false,
+  data: null,
+  rows: [],
+  hoverId: null,
+  pollTimer: null,
+  t: 0,
+  prevMode: "replay",
+};
+
+async function fetchOverview() {
+  try {
+    dash.data = await api.overview();
+  } catch (e) {
+    dash.data = { error: e.message, projects: [] };
+  }
+}
+
+function openDash() {
+  if (dash.open) return;
+  dash.prevMode = engine.mode;
+  dash.open = true;
+  dash.t = 0;
+  dash.data = null;
+  fetchOverview();
+  dash.pollTimer = setInterval(fetchOverview, 3000);
+}
+
+function closeDash() {
+  dash.open = false;
+  dash.hoverId = null;
+  canvas.style.cursor = "";
+  if (dash.pollTimer) {
+    clearInterval(dash.pollTimer);
+    dash.pollTimer = null;
+  }
+}
+
+function drillInto(projectId) {
+  closeDash();
+  el("modeAll").classList.remove("on");
+  el("modeReplay").classList.remove("on");
+  el("modeLive").classList.add("on");
+  transport.classList.add("hidden");
+  sessionWrap.style.opacity = 0.4;
+  sessionSel.disabled = true;
+  projectSel.value = projectId;
+  loadCatalog(projectId);
+  engine.mode = "live";
+  startLive();
+}
+
+function fmtAgo(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + "S AGO";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "M AGO";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "H AGO";
+  return Math.floor(h / 24) + "D AGO";
+}
+
+function dashCenter(text, y, color, scale = 1) {
+  drawText(ctx, text, Math.round(VW / 2 - textWidth(text, scale) / 2), y, color, scale);
+}
+
+function dashFooter() {
+  const h = 12;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, VH - h, VW, h);
+  ctx.fillStyle = "#181838";
+  ctx.fillRect(0, VH - h, VW, 1);
+  const hint = "CLICK A PROJECT  ·  ESC BACK";
+  drawText(ctx, hint, Math.round(VW / 2 - textWidth(hint, 1) / 2), VH - h + 3, "#7c7cf0", 1);
+}
+
+function drawProjectRow(p, y, h, now) {
+  const hover = dash.hoverId === p.id;
+  ctx.fillStyle = hover ? "#1c1c3c" : "#0e0e1e";
+  ctx.fillRect(6, y, VW - 12, h - 2);
+  ctx.strokeStyle = p.active ? "#f83838" : "#2a2a4a";
+  ctx.strokeRect(6.5, y + 0.5, VW - 13, h - 3);
+
+  // blinking LIVE dot
+  if (p.active && Math.floor(dash.t * 2) % 2 === 0) {
+    ctx.fillStyle = "#f83838";
+    ctx.fillRect(12, y + 6, 5, 5);
+  }
+  drawText(ctx, (p.name || p.id).toUpperCase().slice(0, 15), 22, y + 4, p.active ? "#fcfcfc" : "#8a8ac0", 1);
+
+  // running-agent sprites (cap at 5, then +N)
+  let x = 120;
+  const agents = p.runningAgents || [];
+  for (let i = 0; i < Math.min(agents.length, 5); i++) {
+    const info = agentInfo(agents[i].agentType);
+    drawSpriteOutlined(ctx, info.sprite, x, y + 2, 1, { pal: info.pal });
+    x += 11;
+  }
+  if (agents.length > 5) drawText(ctx, "+" + (agents.length - 5), x + 1, y + 4, "#fcd800", 1);
+
+  // running count
+  if (p.runningCount > 0) {
+    drawSprite(ctx, "key", VW - 58, y + 3, 1);
+    drawText(ctx, "X" + p.runningCount, VW - 47, y + 4, "#fcd800", 1);
+  }
+
+  // second line: status + age
+  drawText(ctx, p.active ? "LIVE" : "IDLE", 22, y + 12, p.active ? "#f86868" : "#5c5c8c", 1);
+  const ago = fmtAgo(now - p.lastModified);
+  drawText(ctx, ago, VW - 12 - textWidth(ago, 1), y + 12, "#6c6c8c", 1);
+}
+
+function updateDash(dt) {
+  dash.t += dt;
+}
+
+function renderDash() {
+  ctx.fillStyle = "#05050a";
+  ctx.fillRect(0, 0, VW, VH);
+  dashCenter("ALL PROJECTS", 6, "#fcd800", 2);
+  dash.rows = [];
+  const data = dash.data;
+  if (!data) {
+    dashCenter("LOADING…", 120, "#9a9ad0");
+    dashFooter();
+    return;
+  }
+  if (data.error) {
+    dashCenter("OVERVIEW ERROR", 110, "#f86868");
+    dashCenter(String(data.error).slice(0, 38), 122, "#9a9ad0");
+    dashFooter();
+    return;
+  }
+  const projects = [...(data.projects || [])].sort(
+    (a, b) => b.active - a.active || b.lastModified - a.lastModified
+  );
+  if (!projects.length) {
+    dashCenter("NO PROJECTS FOUND", 120, "#6c6c8c");
+    dashFooter();
+    return;
+  }
+  const now = data.now || Date.now();
+  let y = 26;
+  const rowH = 22;
+  for (const p of projects) {
+    if (y + rowH > VH - 16) break;
+    drawProjectRow(p, y, rowH, now);
+    dash.rows.push({ y0: y, y1: y + rowH, projectId: p.id });
+    y += rowH;
+  }
+  dashFooter();
+}
+
+// ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
 
@@ -996,7 +1154,10 @@ let last = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
-  if (menu.open) {
+  if (dash.open) {
+    updateDash(dt);
+    renderDash();
+  } else if (menu.open) {
     updateMenu(dt);
     renderMenu();
   } else {
@@ -1123,6 +1284,7 @@ function startLive() {
       // jump to current state, then animate new events as they arrive
       resetScene();
       scene.title = d.meta?.title || "";
+      scene.liveSessionId = d.meta?.sessionId || null; // for "resume current" sends
       scene.project = d.meta?.project || projects.find((p) => p.id === projectSel.value)?.name || "";
       if (d.contextWindow) scene.hud.ctxWindow = d.contextWindow;
       for (const ev of d.events || []) applyEvent(ev, { instant: true });
@@ -1147,10 +1309,21 @@ function stopLive() {
 }
 
 function setMode(mode) {
-  if (mode === engine.mode) return;
-  engine.mode = mode;
+  if (mode === "all") {
+    if (dash.open) return;
+    el("modeReplay").classList.remove("on");
+    el("modeLive").classList.remove("on");
+    el("modeAll").classList.add("on");
+    openDash();
+    return;
+  }
+  // normal mode (also the path back out of the dashboard)
+  if (dash.open) closeDash();
+  el("modeAll").classList.remove("on");
   el("modeReplay").classList.toggle("on", mode === "replay");
   el("modeLive").classList.toggle("on", mode === "live");
+  if (mode === engine.mode) return;
+  engine.mode = mode;
   transport.classList.toggle("hidden", mode === "live");
   sessionWrap.style.opacity = mode === "live" ? 0.4 : 1;
   sessionSel.disabled = mode === "live";
@@ -1219,6 +1392,13 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
+  if (dash.open) {
+    if (e.key === "Escape") {
+      setMode(dash.prevMode || "replay");
+      e.preventDefault();
+    }
+    return;
+  }
   if (!menu.open) return;
   if (e.key === "Escape") {
     closeMenu();
@@ -1249,5 +1429,94 @@ canvas.addEventListener(
   },
   { passive: false }
 );
+
+// --- Send-command bar -------------------------------------------------------
+const cmdInput = el("cmdInput");
+const cmdSend = el("cmdSend");
+const cmdTarget = el("cmdTarget");
+let cmdMode = "new"; // "new" | "resume"
+
+cmdTarget.addEventListener("click", () => {
+  cmdMode = cmdMode === "new" ? "resume" : "new";
+  cmdTarget.textContent = cmdMode === "new" ? "NEW" : "RESUME";
+  cmdTarget.classList.toggle("on", cmdMode === "resume");
+});
+
+async function submitCommand() {
+  const prompt = cmdInput.value.trim();
+  if (!prompt) return;
+  const project = projectSel.value;
+  if (!project) {
+    setStatus("Pick a project first.");
+    return;
+  }
+  const opts = {};
+  if (cmdMode === "resume") {
+    const sid = engine.mode === "live" ? scene.liveSessionId : sessionSel.value;
+    if (!sid) {
+      setStatus("No session to resume — switch to NEW or pick a session.");
+      return;
+    }
+    opts.resume = sid;
+  }
+  cmdInput.disabled = true;
+  cmdSend.disabled = true;
+  setStatus("Sending command…");
+  try {
+    await api.run(project, prompt, opts);
+    cmdInput.value = "";
+    audio.SFX.prompt && audio.SFX.prompt();
+    setStatus((opts.resume ? "Resuming session" : "New run started") + " — watching LIVE…");
+    if (engine.mode === "live") startLive();
+    else setMode("live");
+  } catch (e) {
+    setStatus("Command failed: " + e.message);
+  } finally {
+    cmdInput.disabled = false;
+    cmdSend.disabled = false;
+  }
+}
+
+cmdSend.addEventListener("click", submitCommand);
+cmdInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitCommand();
+  }
+});
+
+// --- Dashboard (ALL mode) wiring + canvas hit-testing -----------------------
+el("modeAll").addEventListener("click", () => {
+  if (dash.open) setMode(dash.prevMode || "replay");
+  else setMode("all");
+});
+
+function canvasToVirtual(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (VW / r.width), y: (e.clientY - r.top) * (VH / r.height) };
+}
+canvas.addEventListener("click", (e) => {
+  if (!dash.open) return;
+  const { y } = canvasToVirtual(e);
+  for (const row of dash.rows) {
+    if (y >= row.y0 && y < row.y1) {
+      drillInto(row.projectId);
+      return;
+    }
+  }
+});
+canvas.addEventListener("mousemove", (e) => {
+  if (!dash.open) return;
+  const { y } = canvasToVirtual(e);
+  let id = null;
+  for (const row of dash.rows) {
+    if (y >= row.y0 && y < row.y1) {
+      id = row.projectId;
+      break;
+    }
+  }
+  dash.hoverId = id;
+  canvas.style.cursor = id ? "pointer" : "";
+});
 
 boot();

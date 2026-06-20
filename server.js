@@ -18,6 +18,8 @@ import fssync from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import { SessionParser, parseSessionText } from "./lib/parser.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +41,13 @@ const HOST = ARGS.host || "127.0.0.1";
 const PROJECTS_DIR =
   ARGS.projects || path.join(os.homedir(), ".claude", "projects");
 const HOME = os.homedir();
+
+// Per-launch token: injected into index.html, required on mutating requests.
+// Combined with a loopback Origin/Host check this blocks CSRF / DNS-rebinding
+// without any user-facing friction.
+const LAUNCH_TOKEN = crypto.randomBytes(16).toString("hex");
+const runs = new Map(); // runId -> run record (spawned `claude -p` processes)
+let runSeq = 0;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -409,6 +418,71 @@ function sendJSON(res, code, obj) {
   res.end(body);
 }
 
+// Read + JSON-parse a request body (POST). 1 MB cap; empty body -> {}.
+function readBody(req, limit = 1 << 20) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    let len = 0;
+    req.on("data", (c) => {
+      len += c.length;
+      if (len > limit) {
+        req.destroy();
+        reject(new Error("body too large"));
+        return;
+      }
+      data += c;
+    });
+    req.on("end", () => {
+      if (!data) return resolve({});
+      try {
+        resolve(JSON.parse(data));
+      } catch {
+        reject(new Error("invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+const LOOPBACK_RE = /^(127\.0\.0\.1|localhost|\[::1\]|::1)(:\d+)?$/i;
+
+function localOriginOk(req) {
+  if (!LOOPBACK_RE.test(req.headers.host || "")) return false;
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const h = new URL(origin).hostname;
+      if (!/^(127\.0\.0\.1|localhost|::1)$/i.test(h)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function tokenOk(req) {
+  const t = req.headers["x-aq-token"];
+  if (typeof t !== "string" || t.length !== LAUNCH_TOKEN.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(t), Buffer.from(LAUNCH_TOKEN));
+  } catch {
+    return false;
+  }
+}
+
+// Returns true (and has already responded 403) if the request must be rejected.
+function guardMutation(req, res) {
+  if (!localOriginOk(req)) {
+    sendJSON(res, 403, { error: "forbidden: non-local origin/host" });
+    return true;
+  }
+  if (!tokenOk(req)) {
+    sendJSON(res, 403, { error: "forbidden: bad or missing token" });
+    return true;
+  }
+  return false;
+}
+
 async function serveStatic(req, res, urlPath) {
   let rel = decodeURIComponent(urlPath.split("?")[0]);
   if (rel === "/" || rel === "") rel = "/index.html";
@@ -421,6 +495,21 @@ async function serveStatic(req, res, urlPath) {
   try {
     const st = await fs.stat(full);
     if (st.isDirectory()) throw new Error("dir");
+    // index.html gets the per-launch token injected so the UI can authorize
+    // its mutating requests (no copy for other assets — they keep streaming).
+    if (path.basename(full) === "index.html") {
+      let html = await fs.readFile(full, "utf8");
+      html = html.replace(
+        "</head>",
+        `<script>window.__AQ_TOKEN__=${JSON.stringify(LAUNCH_TOKEN)};</script></head>`
+      );
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(html);
+      return;
+    }
     res.writeHead(200, {
       "Content-Type": MIME[path.extname(full)] || "application/octet-stream",
       "Cache-Control": "no-cache",
@@ -555,6 +644,229 @@ function readSlice(file, start, end) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Send-command runs: spawn `claude -p` in a project's repo cwd. The new session
+// .jsonl it writes is picked up automatically by the live tail (handleLive), so
+// we don't stream the child's stdout to the browser — we only read it to learn
+// the new session id, plus keep a stderr tail for status.
+// ---------------------------------------------------------------------------
+
+function buildClaudeArgv({ resume }) {
+  // Prompt is delivered via stdin (not argv) so shell quoting is a non-issue.
+  // No --permission-mode flag: Claude Code's default applies (safest).
+  const argv = ["-p", "--output-format", "stream-json", "--verbose"];
+  if (resume) argv.push("--resume", String(resume));
+  return argv;
+}
+
+function sniffSessionId(rec, chunk) {
+  if (rec.sessionId) return;
+  rec._stdoutBuf = (rec._stdoutBuf + chunk).slice(-65536);
+  for (const ln of rec._stdoutBuf.split("\n")) {
+    const s = ln.trim();
+    if (!s || s[0] !== "{") continue;
+    try {
+      const o = JSON.parse(s);
+      if (o && o.session_id) {
+        rec.sessionId = o.session_id;
+        if (rec.status === "spawning") rec.status = "running";
+        return;
+      }
+    } catch {}
+  }
+}
+
+async function handleRun(req, res) {
+  if (guardMutation(req, res)) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    return sendJSON(res, 400, { error: String(e.message || e) });
+  }
+  const project = body.project;
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const resume = body.resume ? String(body.resume) : null;
+  if (!project || /[\\/]/.test(project) || project.includes("..")) {
+    return sendJSON(res, 400, { error: "valid project required" });
+  }
+  if (!fssync.existsSync(path.join(PROJECTS_DIR, project))) {
+    return sendJSON(res, 404, { error: "project not found" });
+  }
+  if (!prompt) return sendJSON(res, 400, { error: "prompt required" });
+  if (prompt.length > 8000) return sendJSON(res, 400, { error: "prompt too long" });
+
+  const cwd = await repoPathForProject(project);
+  if (!cwd || !fssync.existsSync(cwd)) {
+    return sendJSON(res, 404, { error: "project cwd not found" });
+  }
+
+  const argv = buildClaudeArgv({ resume });
+  if (body.dryRun) {
+    return sendJSON(res, 200, { dryRun: true, project, cwd, argv });
+  }
+
+  const runId = "run" + ++runSeq;
+  let child;
+  try {
+    child = spawn("claude", argv, {
+      cwd,
+      shell: true,
+      windowsHide: true,
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (e) {
+    return sendJSON(res, 500, { error: "spawn failed: " + String(e.message || e) });
+  }
+
+  const rec = {
+    runId,
+    project,
+    cwd,
+    prompt: prompt.slice(0, 200),
+    resume,
+    sessionId: null,
+    status: "spawning",
+    startedAt: Date.now(),
+    endedAt: null,
+    exitCode: null,
+    signal: null,
+    stderrTail: "",
+    pid: child.pid,
+    child,
+    _stdoutBuf: "",
+  };
+  runs.set(runId, rec);
+
+  child.stdout.on("data", (c) => sniffSessionId(rec, c.toString("utf8")));
+  child.stderr.on("data", (d) => {
+    rec.stderrTail = (rec.stderrTail + d.toString("utf8")).slice(-4096);
+  });
+  child.on("error", (e) => {
+    rec.status = "error";
+    rec.errorMsg = String(e.message || e);
+    rec.endedAt = Date.now();
+    rec.child = null;
+  });
+  child.on("exit", (code, sig) => {
+    rec.status = rec.status === "killed" || sig ? "killed" : "exited";
+    rec.exitCode = code;
+    rec.signal = sig;
+    rec.endedAt = Date.now();
+    rec.child = null;
+  });
+
+  try {
+    child.stdin.write(prompt);
+    child.stdin.end();
+  } catch {}
+
+  return sendJSON(res, 200, { runId, project, cwd, sessionId: null, status: "spawning", argv });
+}
+
+function killRun(rec) {
+  if (!rec.child) return;
+  rec.status = "killed";
+  try {
+    if (process.platform === "win32" && rec.pid) {
+      spawn("taskkill", ["/PID", String(rec.pid), "/T", "/F"], { shell: true });
+    } else {
+      rec.child.kill();
+    }
+  } catch {}
+}
+
+async function handleStop(req, res) {
+  if (guardMutation(req, res)) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    return sendJSON(res, 400, { error: String(e.message || e) });
+  }
+  const rec = runs.get(body.runId);
+  if (!rec) return sendJSON(res, 404, { error: "unknown runId" });
+  killRun(rec);
+  return sendJSON(res, 200, { runId: rec.runId, status: rec.status });
+}
+
+function listRuns() {
+  const now = Date.now();
+  for (const [id, r] of runs) {
+    if (r.endedAt && now - r.endedAt > 3600_000) runs.delete(id);
+  }
+  return [...runs.values()]
+    .map(({ child, _stdoutBuf, ...r }) => r)
+    .sort((a, b) => b.startedAt - a.startedAt);
+}
+
+function killAllRuns() {
+  for (const rec of runs.values()) killRun(rec);
+}
+
+// ---------------------------------------------------------------------------
+// Cross-project overview (powers the ALL-projects dashboard).
+// ---------------------------------------------------------------------------
+
+const overviewCache = new Map(); // "full:mtime" -> runningAgents[]
+const ACTIVE_MS = 90_000;
+
+async function runningAgentsFor(full) {
+  let text;
+  try {
+    text = await fs.readFile(full, "utf8");
+  } catch {
+    return [];
+  }
+  const parser = new SessionParser();
+  for (const ln of text.split("\n")) parser.feedLine(ln);
+  return [...parser.pendingAgents.values()].map((v) => ({
+    agentType: v.agentType,
+    startedMs: v.startMs,
+  }));
+}
+
+async function buildOverview() {
+  const now = Date.now();
+  const projects = await listProjects(); // already sorted newest-first
+  let deepBudget = 8; // only deep-parse the most-recently-active handful
+  const out = [];
+  for (const p of projects) {
+    const active = now - p.lastModified < ACTIVE_MS;
+    let runningAgents = [];
+    if (active && deepBudget > 0) {
+      deepBudget--;
+      const newest = await newestSessionFile(p.id);
+      if (newest) {
+        const key = newest.full + ":" + newest.mtimeMs;
+        if (overviewCache.has(key)) {
+          runningAgents = overviewCache.get(key);
+        } else {
+          runningAgents = await runningAgentsFor(newest.full);
+          overviewCache.set(key, runningAgents);
+          if (overviewCache.size > 64) {
+            overviewCache.delete(overviewCache.keys().next().value);
+          }
+        }
+      }
+    }
+    const runIds = [...runs.values()]
+      .filter((r) => r.project === p.id && r.status === "running")
+      .map((r) => r.runId);
+    out.push({
+      id: p.id,
+      name: p.name,
+      lastModified: p.lastModified,
+      active,
+      runningCount: runningAgents.length,
+      runningAgents,
+      runIds,
+    });
+  }
+  return { now, projects: out };
+}
+
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://${req.headers.host}`);
   const p = u.pathname;
@@ -591,6 +903,18 @@ const server = http.createServer(async (req, res) => {
       if (!project) return sendJSON(res, 400, { error: "project required" });
       return handleLive(req, res, project);
     }
+    if (req.method === "POST" && p === "/api/run") {
+      return handleRun(req, res);
+    }
+    if (req.method === "POST" && p === "/api/stop") {
+      return handleStop(req, res);
+    }
+    if (p === "/api/runs") {
+      return sendJSON(res, 200, { runs: listRuns() });
+    }
+    if (p === "/api/overview") {
+      return sendJSON(res, 200, await buildOverview());
+    }
     if (p.startsWith("/api/")) {
       return sendJSON(res, 404, { error: "unknown endpoint" });
     }
@@ -609,3 +933,11 @@ server.listen(PORT, HOST, () => {
   console.log(`  Projects: ${PROJECTS_DIR}`);
   console.log("  Press Ctrl+C to stop.");
 });
+
+// Best-effort cleanup of any spawned `claude` runs when the server exits.
+for (const sig of ["exit", "SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    killAllRuns();
+    if (sig !== "exit") process.exit(0);
+  });
+}

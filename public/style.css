@@ -111,10 +111,38 @@ button:active {
   color: #fff;
   animation: livepulse 1s steps(2) infinite;
 }
+#modeAll.on {
+  background: #7c7cf0;
+  color: #0a0a12;
+  font-weight: bold;
+}
 @keyframes livepulse {
   50% {
     background: #a01020;
   }
+}
+
+.cmdbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cmd-input {
+  background: #0c0c18;
+  color: var(--ink);
+  border: 2px solid var(--border);
+  padding: 4px 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-transform: uppercase;
+  width: 200px;
+}
+.cmd-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.cmd-input::placeholder {
+  color: #5c5c8c;
 }
 
 .transport {

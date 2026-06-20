@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Agent Quest — Claude Code Visualizer</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -22,6 +23,7 @@
         <span class="seg" role="group" aria-label="mode">
           <button id="modeReplay" class="segbtn on">REPLAY</button>
           <button id="modeLive" class="segbtn">● LIVE</button>
+          <button id="modeAll" class="segbtn">◇ ALL</button>
         </span>
 
         <span class="transport" id="transport">
@@ -37,6 +39,14 @@
             </select>
           </label>
           <input id="scrub" type="range" min="0" max="100" value="0" />
+        </span>
+
+        <span class="cmdbar">
+          <input id="cmdInput" class="cmd-input" placeholder="SEND A COMMAND…" maxlength="2000" />
+          <span class="seg">
+            <button id="cmdTarget" class="segbtn" title="Target: new session or resume current">NEW</button>
+            <button id="cmdSend" class="segbtn on">SEND ▶</button>
+          </span>
         </span>
 
         <button id="btnMenu" class="ico" title="Agent roster (M)">☰ AGENTS</button>

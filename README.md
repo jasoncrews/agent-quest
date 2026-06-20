@@ -19,8 +19,10 @@ rendered as a *Legend of Zelda*–style overworld:
   quest (auto-detected PBI #) + session title.
 - 8-bit sound effects (off until you click 🔇 → 🔊).
 
-It reads your local Claude Code logs in `~/.claude/projects` — **read only**, no
-writes, no network calls off your machine, and **zero npm dependencies**.
+It reads your local Claude Code logs in `~/.claude/projects` — **read only by
+default**, no network calls off your machine, and **zero npm dependencies**. The
+optional **Send a command** feature (below) is the one exception: it spawns local
+`claude` runs, guarded so only this page (on `127.0.0.1`) can trigger them.
 
 ## Run it
 
@@ -52,6 +54,27 @@ node server.js --projects "D:/logs"   # point at a different projects dir
   as Claude Code writes them. Start a Claude Code session in that repo and watch
   it play in real time.
 
+- **◇ ALL**: a cross-project dashboard. Polls every project for activity and
+  shows which are LIVE and how many agents are running right now. Click any
+  project to drill straight into its live overworld. (Esc goes back.)
+
+## Send a command
+
+The command bar in the toolbar lets you start Claude Code work from the page:
+type a prompt, choose **NEW** (fresh run) or **RESUME** (continue the selected /
+live session), and **SEND ▶**. The server spawns `claude -p` in that project's
+repo directory; the new session it writes is picked up by LIVE automatically, so
+you watch your command play out as an overworld.
+
+- The prompt is delivered over **stdin** (never the shell command line).
+- Runs use Claude Code's **default permission mode** — read-only / analysis
+  prompts complete unattended; anything needing approval will stop (there's no
+  terminal to confirm in). There is **no way to inject into an already-running
+  interactive session** — RESUME continues an *idle* session as a new turn.
+- **Safety**: the server binds to `127.0.0.1`, checks the request `Origin`/`Host`
+  is loopback, and requires a per-launch token it injects into the page — so a
+  random website you have open can't drive your CLI. No prompts, no setup.
+
 ## How it works
 
 ```
@@ -62,7 +85,8 @@ node server.js --projects "D:/logs"   # point at a different projects dir
                     prompt · say · skill · agent · agentDone · tool
         │
         ▼
-  server.js         /api/timeline (replay)  ·  /api/live (SSE tail)
+  server.js         /api/timeline (replay) · /api/live (SSE tail)
+                    /api/overview (dashboard) · /api/run (send a command)
         │
         ▼
   public/game.js    canvas overworld: sprites.js + font.js + audio.js + registry.js
