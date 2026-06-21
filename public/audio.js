@@ -12,6 +12,8 @@ export function isEnabled() {
 export function setEnabled(on) {
   enabled = on;
   if (on && !ctx) init();
+  // Browsers may create the context suspended; resume it on the enabling click.
+  if (on && ctx && ctx.state === "suspended") ctx.resume();
   if (master && ctx) master.gain.value = on ? 0.18 : 0;
 }
 

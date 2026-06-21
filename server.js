@@ -18,7 +18,7 @@ import fssync from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import { SessionParser, parseSessionText } from "./lib/parser.js";
 
@@ -452,7 +452,7 @@ function localOriginOk(req) {
   if (origin) {
     try {
       const h = new URL(origin).hostname;
-      if (!/^(127\.0\.0\.1|localhost|::1)$/i.test(h)) return false;
+      if (!/^(127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(h)) return false;
     } catch {
       return false;
     }
@@ -652,8 +652,10 @@ function readSlice(file, start, end) {
 // ---------------------------------------------------------------------------
 
 function buildClaudeArgv({ resume }) {
-  // Prompt is delivered via stdin (not argv) so shell quoting is a non-issue.
-  // No --permission-mode flag: Claude Code's default applies (safest).
+  // Prompt is delivered via stdin (not argv) so it never touches the shell line.
+  // `resume` IS on argv (with shell:true), so it must be validated by the caller
+  // to a safe charset before reaching here. No --permission-mode flag: Claude
+  // Code's default applies (safest).
   const argv = ["-p", "--output-format", "stream-json", "--verbose"];
   if (resume) argv.push("--resume", String(resume));
   return argv;
@@ -687,6 +689,11 @@ async function handleRun(req, res) {
   const project = body.project;
   const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
   const resume = body.resume ? String(body.resume) : null;
+  // `resume` lands on a shell:true argv, so restrict it to safe session-id chars
+  // (Claude Code session ids are UUIDs) to prevent shell command injection.
+  if (resume && !/^[A-Za-z0-9_-]{1,128}$/.test(resume)) {
+    return sendJSON(res, 400, { error: "invalid resume session id" });
+  }
   if (!project || /[\\/]/.test(project) || project.includes("..")) {
     return sendJSON(res, 400, { error: "valid project required" });
   }
@@ -770,7 +777,10 @@ function killRun(rec) {
   rec.status = "killed";
   try {
     if (process.platform === "win32" && rec.pid) {
-      spawn("taskkill", ["/PID", String(rec.pid), "/T", "/F"], { shell: true });
+      // Synchronous so it completes before process.exit() in the exit handlers,
+      // otherwise the spawned `claude` tree is orphaned on Ctrl+C. /T kills the
+      // whole tree (the shell, claude, and its children).
+      execSync(`taskkill /PID ${rec.pid} /T /F`, { stdio: "ignore" });
     } else {
       rec.child.kill();
     }
@@ -809,8 +819,9 @@ function killAllRuns() {
 // Cross-project overview (powers the ALL-projects dashboard).
 // ---------------------------------------------------------------------------
 
-const overviewCache = new Map(); // "full:mtime" -> runningAgents[]
+const overviewCache = new Map(); // full -> { mtimeMs, at, runningAgents }
 const ACTIVE_MS = 90_000;
+const REPARSE_MIN_MS = 5000; // throttle full re-reads of a churning live session
 
 async function runningAgentsFor(full) {
   let text;
@@ -839,27 +850,32 @@ async function buildOverview() {
       deepBudget--;
       const newest = await newestSessionFile(p.id);
       if (newest) {
-        const key = newest.full + ":" + newest.mtimeMs;
-        if (overviewCache.has(key)) {
-          runningAgents = overviewCache.get(key);
+        // A live session's mtime changes every poll, so key the cache by path
+        // and only fully re-read when the file changed AND it's been a while —
+        // otherwise a multi-MB live log gets re-parsed on every 3s dashboard poll.
+        const cached = overviewCache.get(newest.full);
+        if (cached && (cached.mtimeMs === newest.mtimeMs || now - cached.at < REPARSE_MIN_MS)) {
+          runningAgents = cached.runningAgents;
         } else {
           runningAgents = await runningAgentsFor(newest.full);
-          overviewCache.set(key, runningAgents);
+          overviewCache.set(newest.full, { mtimeMs: newest.mtimeMs, at: now, runningAgents });
           if (overviewCache.size > 64) {
             overviewCache.delete(overviewCache.keys().next().value);
           }
         }
       }
     }
+    // runs this server launched for the project that are still going ("spawning"
+    // counts — status only flips to "running" once a session_id is sniffed).
     const runIds = [...runs.values()]
-      .filter((r) => r.project === p.id && r.status === "running")
+      .filter((r) => r.project === p.id && (r.status === "running" || r.status === "spawning"))
       .map((r) => r.runId);
     out.push({
       id: p.id,
       name: p.name,
       lastModified: p.lastModified,
       active,
-      runningCount: runningAgents.length,
+      runningCount: runningAgents.length, // in-session agents currently running
       runningAgents,
       runIds,
     });

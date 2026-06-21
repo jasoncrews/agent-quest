@@ -92,6 +92,7 @@ function resetScene() {
     },
     title: "",
     project: "",
+    liveSessionId: null,
   };
 }
 
@@ -1031,6 +1032,18 @@ function closeDash() {
   }
 }
 
+// The project <select> is populated once at boot; a project that became active
+// afterward has no option, so add one (from dashboard data) before selecting it
+// — otherwise the assignment is a silent no-op and we'd watch the wrong project.
+function ensureProjectOption(id) {
+  if ([...projectSel.options].some((o) => o.value === id)) return;
+  const p = ((dash.data && dash.data.projects) || []).find((x) => x.id === id) || { id, name: id };
+  const o = document.createElement("option");
+  o.value = p.id;
+  o.textContent = `${p.name} (live)`;
+  projectSel.appendChild(o);
+}
+
 function drillInto(projectId) {
   closeDash();
   el("modeAll").classList.remove("on");
@@ -1039,6 +1052,7 @@ function drillInto(projectId) {
   transport.classList.add("hidden");
   sessionWrap.style.opacity = 0.4;
   sessionSel.disabled = true;
+  ensureProjectOption(projectId);
   projectSel.value = projectId;
   loadCatalog(projectId);
   engine.mode = "live";
@@ -1380,6 +1394,7 @@ el("btnMute").addEventListener("click", () => {
   const on = !audio.isEnabled();
   audio.setEnabled(on);
   el("btnMute").textContent = on ? "🔊" : "🔇";
+  if (on) audio.SFX.item(); // confirmation fanfare so you know sound is live
 });
 
 // Agent roster subscreen: button, keyboard, and wheel-scrub.
@@ -1454,7 +1469,11 @@ async function submitCommand() {
   if (cmdMode === "resume") {
     const sid = engine.mode === "live" ? scene.liveSessionId : sessionSel.value;
     if (!sid) {
-      setStatus("No session to resume — switch to NEW or pick a session.");
+      setStatus(
+        engine.mode === "live"
+          ? "Live session not identified yet — wait a moment, then retry."
+          : "No session to resume — switch to NEW or pick a session."
+      );
       return;
     }
     opts.resume = sid;
@@ -1463,18 +1482,38 @@ async function submitCommand() {
   cmdSend.disabled = true;
   setStatus("Sending command…");
   try {
-    await api.run(project, prompt, opts);
+    const r = await api.run(project, prompt, opts);
     cmdInput.value = "";
     audio.SFX.prompt && audio.SFX.prompt();
     setStatus((opts.resume ? "Resuming session" : "New run started") + " — watching LIVE…");
+    // force LIVE on this project; close the dashboard first so the run is visible
+    if (dash.open) closeDash();
+    el("modeAll").classList.remove("on");
     if (engine.mode === "live") startLive();
     else setMode("live");
+    if (r && r.runId) checkRunStarted(r.runId); // surface async spawn failures
   } catch (e) {
     setStatus("Command failed: " + e.message);
   } finally {
     cmdInput.disabled = false;
     cmdSend.disabled = false;
   }
+}
+
+// A spawn failure (e.g. `claude` not on PATH) surfaces only via the child
+// 'error' event server-side, so /api/run still returns 200. Poll once to catch it.
+async function checkRunStarted(runId) {
+  setTimeout(async () => {
+    try {
+      const { runs } = await api.runs();
+      const rec = (runs || []).find((x) => x.runId === runId);
+      if (rec && rec.status === "error") {
+        setStatus("Run failed to start: " + String(rec.errorMsg || rec.stderrTail || "spawn error").slice(0, 90));
+      } else if (rec && rec.status === "exited" && rec.exitCode) {
+        setStatus("Run ended early (exit " + rec.exitCode + ")" + (rec.stderrTail ? ": " + rec.stderrTail.slice(0, 60) : ""));
+      }
+    } catch {}
+  }, 2000);
 }
 
 cmdSend.addEventListener("click", submitCommand);
