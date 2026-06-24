@@ -1,0 +1,1793 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Quest</title>
+  <meta name="description" content="A NES-style visualizer for Claude Code — watch your AI agents adventure on an 8-bit overworld.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; background: #0b0b12; overflow: hidden; }
+    * { image-rendering: pixelated; box-sizing: border-box; }
+    #root { position: fixed; inset: 0; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script>
+    // Force classic JSX transform so Babel doesn't inject `import` statements,
+    // which fail outside an ES module context.
+    Babel.registerPreset('react-classic', {
+      presets: [[Babel.availablePresets['react'], { runtime: 'classic' }]]
+    });
+  </script>
+  <script type="text/babel" data-presets="react-classic">
+// @ds-adherence-ignore -- omelette starter scaffold (raw elements/hex/px by design)
+
+/* BEGIN USAGE */
+// animations.jsx
+// Reusable animation starter: Stage, Timeline, Sprite, easing helpers.
+// Exports (to window): Stage, Sprite, PlaybackBar, TextSprite, ImageSprite, RectSprite,
+//   useTime, useTimeline, useSprite, Easing, interpolate, animate, clamp.
+//
+// Usage (in an HTML file that loads React + Babel):
+//
+//   <Stage width={1280} height={720} duration={10} background="#f6f4ef">
+//     <MyScene />
+//   </Stage>
+//
+// <Stage> auto-scales to the viewport and provides the scrubber, play/pause,
+// â†/â†’ seek, space, and 0-to-reset controls, and persists the playhead.
+// Inside <Stage>, any child can call useTime() to read the current
+// playhead (seconds). Or wrap content in <Sprite start={1} end={4}>...</Sprite>
+// to only render during that window -- children receive a `localTime` and
+// `progress` via the useSprite() hook. Use Easing + interpolate()/animate()
+// for tweens; TextSprite / ImageSprite / RectSprite have built-in entry/exit.
+// Build YOUR scenes by composing Sprites inside a Stage.
+/* END USAGE */
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// â”€â”€ Easing functions (hand-rolled, Popmotion-style) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// All easings take t âˆˆ [0,1] and return eased t âˆˆ [0,1] (may overshoot for back/elastic).
+const Easing = {
+  linear: (t) => t,
+
+  // Quad
+  easeInQuad:    (t) => t * t,
+  easeOutQuad:   (t) => t * (2 - t),
+  easeInOutQuad: (t) => (t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t),
+
+  // Cubic
+  easeInCubic:    (t) => t * t * t,
+  easeOutCubic:   (t) => (--t) * t * t + 1,
+  easeInOutCubic: (t) => (t < 0.5 ? 4 * t * t * t : (t - 1) * (2 * t - 2) * (2 * t - 2) + 1),
+
+  // Quart
+  easeInQuart:    (t) => t * t * t * t,
+  easeOutQuart:   (t) => 1 - (--t) * t * t * t,
+  easeInOutQuart: (t) => (t < 0.5 ? 8 * t * t * t * t : 1 - 8 * (--t) * t * t * t),
+
+  // Expo
+  easeInExpo:  (t) => (t === 0 ? 0 : Math.pow(2, 10 * (t - 1))),
+  easeOutExpo: (t) => (t === 1 ? 1 : 1 - Math.pow(2, -10 * t)),
+  easeInOutExpo: (t) => {
+    if (t === 0) return 0;
+    if (t === 1) return 1;
+    if (t < 0.5) return 0.5 * Math.pow(2, 20 * t - 10);
+    return 1 - 0.5 * Math.pow(2, -20 * t + 10);
+  },
+
+  // Sine
+  easeInSine:    (t) => 1 - Math.cos((t * Math.PI) / 2),
+  easeOutSine:   (t) => Math.sin((t * Math.PI) / 2),
+  easeInOutSine: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+
+  // Back (overshoot)
+  easeOutBack: (t) => {
+    const c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  },
+  easeInBack: (t) => {
+    const c1 = 1.70158, c3 = c1 + 1;
+    return c3 * t * t * t - c1 * t * t;
+  },
+  easeInOutBack: (t) => {
+    const c1 = 1.70158, c2 = c1 * 1.525;
+    return t < 0.5
+      ? (Math.pow(2 * t, 2) * ((c2 + 1) * 2 * t - c2)) / 2
+      : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
+  },
+
+  // Elastic
+  easeOutElastic: (t) => {
+    const c4 = (2 * Math.PI) / 3;
+    if (t === 0) return 0;
+    if (t === 1) return 1;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+  },
+};
+
+// â”€â”€ Core interpolation helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// Clamp a value to [min, max]
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+// interpolate([0, 0.5, 1], [0, 100, 50], ease?) -> fn(t)
+// Popmotion-style: linearly maps t across input keyframes to output values,
+// with optional easing per segment (single fn or array of fns).
+function interpolate(input, output, ease = Easing.linear) {
+  return (t) => {
+    if (t <= input[0]) return output[0];
+    if (t >= input[input.length - 1]) return output[output.length - 1];
+    for (let i = 0; i < input.length - 1; i++) {
+      if (t >= input[i] && t <= input[i + 1]) {
+        const span = input[i + 1] - input[i];
+        const local = span === 0 ? 0 : (t - input[i]) / span;
+        const easeFn = Array.isArray(ease) ? (ease[i] || Easing.linear) : ease;
+        const eased = easeFn(local);
+        return output[i] + (output[i + 1] - output[i]) * eased;
+      }
+    }
+    return output[output.length - 1];
+  };
+}
+
+// animate({from, to, start, end, ease})(t) â€” simpler single-segment tween.
+// Returns `from` before `start`, `to` after `end`.
+function animate({ from = 0, to = 1, start = 0, end = 1, ease = Easing.easeInOutCubic }) {
+  return (t) => {
+    if (t <= start) return from;
+    if (t >= end) return to;
+    const local = (t - start) / (end - start);
+    return from + (to - from) * ease(local);
+  };
+}
+
+// â”€â”€ Timeline context â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+const TimelineContext = React.createContext({ time: 0, duration: 10, playing: false });
+
+const useTime = () => React.useContext(TimelineContext).time;
+const useTimeline = () => React.useContext(TimelineContext);
+
+// â”€â”€ Sprite â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Renders children only when the playhead is inside [start, end]. Provides
+// a sub-context with `localTime` (seconds since start) and `progress` (0..1).
+//
+//   <Sprite start={2} end={5}>
+//     {({ localTime, progress }) => <Thing x={progress * 100} />}
+//   </Sprite>
+//
+// Or as a plain wrapper â€” children can call useSprite() themselves.
+
+const SpriteContext = React.createContext({ localTime: 0, progress: 0, duration: 0 });
+const useSprite = () => React.useContext(SpriteContext);
+
+function Sprite({ start = 0, end = Infinity, children, keepMounted = false }) {
+  const { time } = useTimeline();
+  const visible = time >= start && time <= end;
+  if (!visible && !keepMounted) return null;
+
+  const duration = end - start;
+  const localTime = Math.max(0, time - start);
+  const progress = duration > 0 && isFinite(duration)
+    ? clamp(localTime / duration, 0, 1)
+    : 0;
+
+  const value = { localTime, progress, duration, visible };
+
+  return (
+    <SpriteContext.Provider value={value}>
+      {typeof children === 'function' ? children(value) : children}
+    </SpriteContext.Provider>
+  );
+}
+
+// â”€â”€ Sample sprite components â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// TextSprite: fades/slides text in on entry, holds, then fades out on exit.
+// Props: text, x, y, size, color, font, entryDur, exitDur, align
+function TextSprite({
+  text,
+  x = 0, y = 0,
+  size = 48,
+  color = '#111',
+  font = 'Inter, system-ui, sans-serif',
+  weight = 600,
+  entryDur = 0.45,
+  exitDur = 0.35,
+  entryEase = Easing.easeOutBack,
+  exitEase = Easing.easeInCubic,
+  align = 'left',
+  letterSpacing = '-0.01em',
+}) {
+  const { localTime, duration } = useSprite();
+  const exitStart = Math.max(0, duration - exitDur);
+
+  let opacity = 1;
+  let ty = 0;
+
+  if (localTime < entryDur) {
+    const t = entryEase(clamp(localTime / entryDur, 0, 1));
+    opacity = t;
+    ty = (1 - t) * 16;
+  } else if (localTime > exitStart) {
+    const t = exitEase(clamp((localTime - exitStart) / exitDur, 0, 1));
+    opacity = 1 - t;
+    ty = -t * 8;
+  }
+
+  const translateX = align === 'center' ? '-50%' : align === 'right' ? '-100%' : '0';
+
+  return (
+    <div style={{
+      position: 'absolute',
+      left: x, top: y,
+      transform: `translate(${translateX}, ${ty}px)`,
+      opacity,
+      fontFamily: font,
+      fontSize: size,
+      fontWeight: weight,
+      color,
+      letterSpacing,
+      whiteSpace: 'pre',
+      lineHeight: 1.1,
+      willChange: 'transform, opacity',
+    }}>
+      {text}
+    </div>
+  );
+}
+
+// ImageSprite: scales + fades in; optional Ken Burns drift during hold.
+function ImageSprite({
+  src,
+  x = 0, y = 0,
+  width = 400, height = 300,
+  entryDur = 0.6,
+  exitDur = 0.4,
+  kenBurns = false,
+  kenBurnsScale = 1.08,
+  radius = 12,
+  fit = 'cover',
+  placeholder = null, // {label: string} for striped placeholder
+}) {
+  const { localTime, duration } = useSprite();
+  const exitStart = Math.max(0, duration - exitDur);
+
+  let opacity = 1;
+  let scale = 1;
+
+  if (localTime < entryDur) {
+    const t = Easing.easeOutCubic(clamp(localTime / entryDur, 0, 1));
+    opacity = t;
+    scale = 0.96 + 0.04 * t;
+  } else if (localTime > exitStart) {
+    const t = Easing.easeInCubic(clamp((localTime - exitStart) / exitDur, 0, 1));
+    opacity = 1 - t;
+    scale = (kenBurns ? kenBurnsScale : 1) + 0.02 * t;
+  } else if (kenBurns) {
+    const holdSpan = exitStart - entryDur;
+    const holdT = holdSpan > 0 ? (localTime - entryDur) / holdSpan : 0;
+    scale = 1 + (kenBurnsScale - 1) * holdT;
+  }
+
+  const content = placeholder ? (
+    <div style={{
+      width: '100%', height: '100%',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: 'repeating-linear-gradient(135deg, #e9e6df 0 10px, #dcd8cf 10px 20px)',
+      color: '#6b6458',
+      fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+      fontSize: 13,
+      letterSpacing: '0.04em',
+      textTransform: 'uppercase',
+    }}>
+      {placeholder.label || 'image'}
+    </div>
+  ) : (
+    <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: fit, display: 'block' }} />
+  );
+
+  return (
+    <div style={{
+      position: 'absolute',
+      left: x, top: y,
+      width, height,
+      opacity,
+      transform: `scale(${scale})`,
+      transformOrigin: 'center',
+      borderRadius: radius,
+      overflow: 'hidden',
+      willChange: 'transform, opacity',
+    }}>
+      {content}
+    </div>
+  );
+}
+
+// RectSprite: simple rectangle that animates position/size/color via props.
+// Useful demo primitive â€” takes a `render` fn for per-frame customization.
+function RectSprite({
+  x = 0, y = 0,
+  width = 100, height = 100,
+  color = '#111',
+  radius = 8,
+  entryDur = 0.4,
+  exitDur = 0.3,
+  render, // optional: (ctx) => style overrides
+}) {
+  const spriteCtx = useSprite();
+  const { localTime, duration } = spriteCtx;
+  const exitStart = Math.max(0, duration - exitDur);
+
+  let opacity = 1;
+  let scale = 1;
+
+  if (localTime < entryDur) {
+    const t = Easing.easeOutBack(clamp(localTime / entryDur, 0, 1));
+    opacity = clamp(localTime / entryDur, 0, 1);
+    scale = 0.4 + 0.6 * t;
+  } else if (localTime > exitStart) {
+    const t = Easing.easeInQuad(clamp((localTime - exitStart) / exitDur, 0, 1));
+    opacity = 1 - t;
+    scale = 1 - 0.15 * t;
+  }
+
+  const overrides = render ? render(spriteCtx) : {};
+
+  return (
+    <div style={{
+      position: 'absolute',
+      left: x, top: y,
+      width, height,
+      background: color,
+      borderRadius: radius,
+      opacity,
+      transform: `scale(${scale})`,
+      transformOrigin: 'center',
+      willChange: 'transform, opacity',
+      ...overrides,
+    }} />
+  );
+}
+
+
+function Stage({
+  width = 1280,
+  height = 720,
+  duration = 10,
+  background = '#f6f4ef',
+  fps = 60,
+  loop = true,
+  autoplay = true,
+  persistKey = 'animstage',
+  children,
+}) {
+  const [time, setTime] = React.useState(() => {
+    try {
+      const v = parseFloat(localStorage.getItem(persistKey + ':t') || '0');
+      return isFinite(v) ? clamp(v, 0, duration) : 0;
+    } catch { return 0; }
+  });
+  const [playing, setPlaying] = React.useState(autoplay);
+  const [hoverTime, setHoverTime] = React.useState(null);
+  const [scale, setScale] = React.useState(1);
+
+  const stageRef = React.useRef(null);
+  const canvasRef = React.useRef(null);
+  const rafRef = React.useRef(null);
+  const lastTsRef = React.useRef(null);
+
+  // Persist playhead
+  React.useEffect(() => {
+    try { localStorage.setItem(persistKey + ':t', String(time)); } catch {}
+  }, [time, persistKey]);
+
+  // Auto-scale to fit viewport
+  React.useEffect(() => {
+    if (!stageRef.current) return;
+    const el = stageRef.current;
+    const measure = () => {
+      const barH = 44; // playback bar height
+      const s = Math.min(
+        el.clientWidth / width,
+        (el.clientHeight - barH) / height
+      );
+      setScale(Math.max(0.05, s));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [width, height]);
+
+  // Animation loop
+  React.useEffect(() => {
+    if (!playing) {
+      lastTsRef.current = null;
+      return;
+    }
+    const step = (ts) => {
+      if (lastTsRef.current == null) lastTsRef.current = ts;
+      const dt = (ts - lastTsRef.current) / 1000;
+      lastTsRef.current = ts;
+      setTime((t) => {
+        let next = t + dt;
+        if (next >= duration) {
+          if (loop) next = next % duration;
+          else { next = duration; setPlaying(false); }
+        }
+        return next;
+      });
+      rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      lastTsRef.current = null;
+    };
+  }, [playing, duration, loop]);
+
+  // Keyboard: space = play/pause, â† â†’ = seek
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying(p => !p);
+      } else if (e.code === 'ArrowLeft') {
+        setTime(t => clamp(t - (e.shiftKey ? 1 : 0.1), 0, duration));
+      } else if (e.code === 'ArrowRight') {
+        setTime(t => clamp(t + (e.shiftKey ? 1 : 0.1), 0, duration));
+      } else if (e.key === '0' || e.code === 'Home') {
+        setTime(0);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [duration]);
+
+  const displayTime = hoverTime != null ? hoverTime : time;
+
+  const ctxValue = React.useMemo(
+    () => ({ time: displayTime, duration, playing, setTime, setPlaying }),
+    [displayTime, duration, playing]
+  );
+
+  return (
+    <div
+      ref={stageRef}
+      style={{
+        position: 'absolute', inset: 0,
+        display: 'flex', flexDirection: 'column',
+        alignItems: 'center',
+        background: '#0a0a0a',
+        fontFamily: 'Inter, system-ui, sans-serif',
+      }}
+    >
+      {/* Canvas area â€” vertically centered in remaining space */}
+      <div style={{
+        flex: 1,
+        width: '100%',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        overflow: 'hidden',
+        minHeight: 0,
+      }}>
+        <div
+          ref={canvasRef}
+          style={{
+            width, height,
+            background,
+            position: 'relative',
+            transform: `scale(${scale})`,
+            transformOrigin: 'center',
+            flexShrink: 0,
+            boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
+            overflow: 'hidden',
+          }}
+        >
+          <TimelineContext.Provider value={ctxValue}>
+            {children}
+          </TimelineContext.Provider>
+        </div>
+      </div>
+
+      {/* Playback bar â€” stacked below canvas, never overlapping */}
+      <PlaybackBar
+        time={displayTime}
+        actualTime={time}
+        duration={duration}
+        playing={playing}
+        onPlayPause={() => setPlaying(p => !p)}
+        onReset={() => { setTime(0); }}
+        onSeek={(t) => setTime(t)}
+        onHover={(t) => setHoverTime(t)}
+      />
+    </div>
+  );
+}
+
+// â”€â”€ Playback bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Play/pause, return-to-begin, scrub track, time display.
+// Uses fixed-width time fields so layout doesn't thrash.
+
+function PlaybackBar({ time, duration, playing, onPlayPause, onReset, onSeek, onHover }) {
+  const trackRef = React.useRef(null);
+  const [dragging, setDragging] = React.useState(false);
+
+  const timeFromEvent = React.useCallback((e) => {
+    const rect = trackRef.current.getBoundingClientRect();
+    const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+    return x * duration;
+  }, [duration]);
+
+  const onTrackMove = (e) => {
+    if (!trackRef.current) return;
+    const t = timeFromEvent(e);
+    if (dragging) {
+      onSeek(t);
+    } else {
+      onHover(t);
+    }
+  };
+
+  const onTrackLeave = () => {
+    if (!dragging) onHover(null);
+  };
+
+  const onTrackDown = (e) => {
+    setDragging(true);
+    const t = timeFromEvent(e);
+    onSeek(t);
+    onHover(null);
+  };
+
+  React.useEffect(() => {
+    if (!dragging) return;
+    const onUp = () => setDragging(false);
+    const onMove = (e) => {
+      if (!trackRef.current) return;
+      const t = timeFromEvent(e);
+      onSeek(t);
+    };
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mousemove', onMove);
+    return () => {
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mousemove', onMove);
+    };
+  }, [dragging, timeFromEvent, onSeek]);
+
+  const pct = duration > 0 ? (time / duration) * 100 : 0;
+  const fmt = (t) => {
+    const total = Math.max(0, t);
+    const m = Math.floor(total / 60);
+    const s = Math.floor(total % 60);
+    const cs = Math.floor((total * 100) % 100);
+    return `${String(m).padStart(1, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+  };
+
+  const mono = 'JetBrains Mono, ui-monospace, SFMono-Regular, monospace';
+
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 12,
+      padding: '8px 16px',
+      background: 'rgba(20,20,20,0.92)',
+      borderTop: '1px solid rgba(255,255,255,0.08)',
+      width: '100%',
+      maxWidth: 680,
+      alignSelf: 'center',
+
+      borderRadius: 8,
+      color: '#f6f4ef',
+      fontFamily: 'Inter, system-ui, sans-serif',
+      userSelect: 'none',
+      flexShrink: 0,
+    }}>
+      <IconButton onClick={onReset} title="Return to start (0)">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+          <path d="M3 2v10M12 2L5 7l7 5V2z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round"/>
+        </svg>
+      </IconButton>
+      <IconButton onClick={onPlayPause} title="Play/pause (space)">
+        {playing ? (
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <rect x="3" y="2" width="3" height="10" fill="currentColor"/>
+            <rect x="8" y="2" width="3" height="10" fill="currentColor"/>
+          </svg>
+        ) : (
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <path d="M3 2l9 5-9 5V2z" fill="currentColor"/>
+          </svg>
+        )}
+      </IconButton>
+
+      {/* Current time: fixed width so it doesn't thrash */}
+      <div style={{
+        fontFamily: mono,
+        fontSize: 12,
+        fontVariantNumeric: 'tabular-nums',
+        width: 64, textAlign: 'right',
+        color: '#f6f4ef',
+      }}>
+        {fmt(time)}
+      </div>
+
+      {/* Scrub track */}
+      <div
+        ref={trackRef}
+        onMouseMove={onTrackMove}
+        onMouseLeave={onTrackLeave}
+        onMouseDown={onTrackDown}
+        style={{
+          flex: 1,
+          height: 22,
+          position: 'relative',
+          cursor: 'pointer',
+          display: 'flex', alignItems: 'center',
+        }}
+      >
+        <div style={{
+          position: 'absolute',
+          left: 0, right: 0, height: 4,
+          background: 'rgba(255,255,255,0.12)',
+          borderRadius: 2,
+        }}/>
+        <div style={{
+          position: 'absolute',
+          left: 0, width: `${pct}%`, height: 4,
+          background: 'oklch(72% 0.12 250)',
+          borderRadius: 2,
+        }}/>
+        <div style={{
+          position: 'absolute',
+          left: `${pct}%`, top: '50%',
+          width: 12, height: 12,
+          marginLeft: -6, marginTop: -6,
+          background: '#fff',
+          borderRadius: 6,
+          boxShadow: '0 2px 4px rgba(0,0,0,0.4)',
+        }}/>
+      </div>
+
+      {/* Duration: fixed width */}
+      <div style={{
+        fontFamily: mono,
+        fontSize: 12,
+        fontVariantNumeric: 'tabular-nums',
+        width: 64, textAlign: 'left',
+        color: 'rgba(246,244,239,0.55)',
+      }}>
+        {fmt(duration)}
+      </div>
+    </div>
+  );
+}
+
+function IconButton({ children, onClick, title }) {
+  const [hover, setHover] = React.useState(false);
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        width: 28, height: 28,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: hover ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.04)',
+        border: '1px solid rgba(255,255,255,0.1)',
+        borderRadius: 6,
+        color: '#f6f4ef',
+        cursor: 'pointer',
+        padding: 0,
+        transition: 'background 120ms',
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+
+Object.assign(window, {
+  Easing, interpolate, animate, clamp,
+  TimelineContext, useTime, useTimeline,
+  Sprite, SpriteContext, useSprite,
+  TextSprite, ImageSprite, RectSprite,
+  Stage, PlaybackBar,
+});
+
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+//  AGENT QUEST â€” 8-bit overworld animated explainer
+//  Original pixel art in the spirit of NES overworld games.
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+// â”€â”€ NES-ish palette â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const C = {
+  black:  '#0b0b12',
+  ink:    '#10131c',
+  grass:  '#3aa133',
+  grass2: '#2f8a2a',
+  grassD: '#1f6e22',
+  grassHi:'#5cc24a',
+  sand:   '#e7c98a',
+  sandD:  '#c9a45e',
+  rock:   '#8a8f9c',
+  rockD:  '#5d6470',
+  rockHi: '#b8bdc8',
+  water:  '#3a6fd8',
+  waterHi:'#6fa0ff',
+  skin:   '#f2c79a',
+  tunic:  '#37a83a',
+  tunicD: '#1d6b22',
+  brown:  '#6a3d18',
+  brownD: '#43250e',
+  boot:   '#7a4a22',
+  eye:    '#1a2740',
+  white:  '#f7f7ef',
+  red:    '#e23b3b',
+  redD:   '#9c1f1f',
+  gold:   '#ffcf3a',
+  goldD:  '#c79412',
+  blue:   '#4aa3ff',
+  blueD:  '#2862c0',
+  purple: '#a85cf0',
+  purpleD:'#6a2fae',
+  orange: '#ff8a3a',
+  steel:  '#cfd6e2',
+  steelD: '#8b93a6',
+  flame:  '#ffd24a',
+};
+
+// â”€â”€ PixelArt: render an ASCII grid into crisp pixel blocks via box-shadow â”€â”€
+// grid: array of equal-length strings; palette: {char: color}; ' '/'.' = transparent.
+function PixelArt({ grid, palette, px = 4, style, glow }) {
+  const shadows = [];
+  for (let y = 0; y < grid.length; y++) {
+    const row = grid[y];
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === ' ' || ch === '.') continue;
+      const c = palette[ch];
+      if (!c) continue;
+      shadows.push(`${x * px}px ${y * px}px 0 0 ${c}`);
+    }
+  }
+  return (
+    <div style={{
+      position: 'absolute',
+      width: px, height: px,
+      background: 'transparent',
+      boxShadow: shadows.join(','),
+      filter: glow ? `drop-shadow(0 0 ${px * 2}px ${glow})` : undefined,
+      ...style,
+    }} />
+  );
+}
+
+// â”€â”€ Pix: render a list of [x,y,w,h,color] rects â€” great for chunky icons â”€â”€â”€
+function Pix({ rects, px = 4, style, glow }) {
+  return (
+    <div style={{ position: 'absolute', ...style, filter: glow ? `drop-shadow(0 0 ${px*2}px ${glow})` : undefined }}>
+      {rects.map((r, i) => (
+        <div key={i} style={{
+          position: 'absolute',
+          left: r[0] * px, top: r[1] * px,
+          width: r[2] * px, height: r[3] * px,
+          background: r[4],
+        }} />
+      ))}
+    </div>
+  );
+}
+
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+//  Character sprites (16-wide ASCII grids)
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// Hero â€” the orchestrator. p = palette, frame 0/1 for walk bob.
+const HERO_PAL = { X: C.black, h: C.brown, g: C.tunic, d: C.tunicD, s: C.skin, e: C.eye, b: C.boot, w: C.white, f: C.gold };
+const HERO_DOWN = [
+  '......XXXX......',
+  '.....XhhhhX.....',
+  '....XhhhhhhX....',
+  '....XssssssX....',
+  '....XsessesX....',
+  '....XssssssX....',
+  '...XXXXXXXXXX...',
+  '...XdgggggddX...',
+  '..XfgggggggdfX..',
+  '..XfXgggggdXfX..',
+  '..XXsgggggsXX...',
+  '...XsXgggdXsX...',
+  '....XX d g XX....',
+  '...XbbX.XbbX....',
+  '...XbbX.XbbX....',
+  '...XXXX.XXXX....',
+];
+const HERO_DOWN2 = [
+  '......XXXX......',
+  '.....XhhhhX.....',
+  '....XhhhhhhX....',
+  '....XssssssX....',
+  '....XsessesX....',
+  '....XssssssX....',
+  '...XXXXXXXXXX...',
+  '...XdgggggddX...',
+  '..XfgggggggdfX..',
+  '..XfXgggggdXfX..',
+  '..XXsgggggsXX...',
+  '...XsXgggdXsX...',
+  '....XX d g XX....',
+  '....XbbXXbbX....',
+  '...XbbX.XbbX....',
+  '...XXX...XXX....',
+];
+
+// Generic agent NPC body â€” recolorable via tunic color `t`, dark `k`.
+function npcGrid() {
+  return [
+    '.....XXXXXX.....',
+    '....XhhhhhhX....',
+    '...XhhhhhhhhX...',
+    '...Xssssssss X..',
+    '...XsessessesX..',
+    '...XssssssssX...',
+    '...XXXXXXXXXX...',
+    '..XttttttttttX..',
+    '..XttttttttttX..',
+    '..XtXttttttXtX..',
+    '..XXttttttttXX..',
+    '...XttttttttX...',
+    '...XkkX..Xkk X..',
+    '...XkkX..XkkX...',
+    '...XkkX..XkkX...',
+    '...XXX...XXX....',
+  ];
+}
+function npcPal(tunic, dark) {
+  return { X: C.black, h: dark, s: C.skin, e: C.eye, t: tunic, k: C.ink };
+}
+
+// Old man in the cave â€” gives skills.
+const OLD_PAL = { X: C.black, r: C.white, s: C.skin, e: C.eye, b: C.red, R: C.redD, c: '#dadada' };
+const OLD_MAN = [
+  '.....XXXXXX.....',
+  '....XrrrrrrX....',
+  '...XrrrrrrrrX...',
+  '...XssssssssX...',
+  '...XsessessesX..',
+  '...XssssssssX...',
+  '...XrrrrrrrrX...',
+  '..XrrrrrrrrrrX..',
+  '..XbRbRbRbRbRX..',
+  '..XbbbbbbbbbbX..',
+  '..XbbbbbbbbbbX..',
+  '...XbbbbbbbbX...',
+  '...XccX..XccX...',
+  '...XccX..XccX...',
+  '...XccX..XccX...',
+  '...XXX...XXX....',
+];
+
+// â”€â”€ Icons (HUD + items) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const HEART = [
+  '..hhh..hhh..',
+  '.hHHHhhHHHh.',
+  '.hHHHHHHHHh.',
+  '.hHwHHHHHHh.',
+  '.hHHHHHHHHh.',
+  '..hHHHHHHh..',
+  '...hHHHHh...',
+  '....hHHh....',
+  '.....hh.....',
+];
+const HEART_PAL = { H: C.red, h: C.redD, w: '#ff9a9a' };
+const HEART_EMPTY_PAL = { H: '#241a26', h: C.redD, w: '#241a26' };
+
+const RUPEE = [
+  '...XX...',
+  '..XGGX..',
+  '.XGGGGX.',
+  'XGGwwGGX',
+  'XGGGGGGX',
+  '.XGGGGX.',
+  '..XGGX..',
+  '...XX...',
+];
+const RUPEE_PAL = { G: C.grass, X: C.grassD, w: C.white };
+
+const KEY = [
+  '.XXX.',
+  'XGGGX',
+  'XGwGX',
+  'XGGGX',
+  '.XGX.',
+  '..GX.',
+  '..GXX',
+  '..GX.',
+  '..GXX',
+];
+const KEY_PAL = { G: C.gold, X: C.goldD, w: C.white };
+
+const TRIFORCE = [
+  '.......g.......',
+  '......ggg......',
+  '.....ggggg.....',
+  '....ggggggg....',
+  '...g.......g...',
+  '..ggg.....ggg..',
+  '.ggggg...ggggg.',
+  'ggggggg.ggggggg',
+];
+const TRIFORCE_PAL = { g: C.gold };
+
+const SWORD = [
+  '...X...',
+  '..XwX..',
+  '..XbX..',
+  '..XbX..',
+  '..XbX..',
+  '..XbX..',
+  '..XbX..',
+  '.XXgXX.',
+  'XgggggX',
+  '..XhX..',
+  '..XgX..',
+];
+const SWORD_PAL = { X: C.steelD, w: C.white, b: C.steel, g: C.gold, h: C.brown };
+
+const BOMB = [
+  '......fS..',
+  '.....f....',
+  '....X.....',
+  '...XX.....',
+  '..XXXXX...',
+  '.XbbbbbX..',
+  'XbbwbbbbX.',
+  'XbbbbbbbX.',
+  '.XbbbbbX..',
+  '..XXXXX...',
+];
+const BOMB_PAL = { X: C.ink, b: '#23252e', w: C.rockD, f: C.orange, S: C.flame };
+
+const LANTERN = [
+  '..XXX..',
+  '..XhX..',
+  '.XXXXX.',
+  'XfffffX',
+  'XfFFFfX',
+  'XfFwFfX',
+  'XfFFFfX',
+  'XfffffX',
+  '.XbbbX.',
+  '..XXX..',
+];
+const LANTERN_PAL = { X: C.brown, h: C.ink, f: '#ffe08a', F: '#ffb02e', w: '#fff6c0', b: C.brown };
+
+const SCROLL = [
+  'XXXXXXX',
+  'XwwwwwX',
+  'XwwwwwX',
+  '.sssss.',
+  '.s---s.',
+  '.s---s.',
+  '.sssss.',
+  'XwwwwwX',
+  'XwwwwwX',
+  'XXXXXXX',
+];
+const SCROLL_PAL = { s: '#f1e3b8', '-': C.sandD, w: C.sand, X: '#8a5a2b' };
+
+const WAND = [
+  '....g....',
+  '...gGg...',
+  '..gGGGg..',
+  '...gGg...',
+  '....g....',
+  '....X....',
+  '....X....',
+  '....X....',
+  '....X....',
+];
+const WAND_PAL = { g: C.gold, G: C.purple, X: C.brown };
+
+const STAR = [
+  '..w..',
+  '.www.',
+  'wwwww',
+  '.www.',
+  '..w..',
+];
+
+// â”€â”€ Environment sprites â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const TREE = [
+  '..GGGG..',
+  '.GGGGGG.',
+  'GGjGGGGG',
+  'GGGGGGGG',
+  'GGGGGjGG',
+  '.GGGGGG.',
+  '...tt...',
+  '...tt...',
+];
+const TREE_PAL = { G: C.grass2, j: C.grassHi, t: C.brown };
+
+const ROCK = [
+  '..XXXX..',
+  '.XrrrrX.',
+  'XrrwrrrX',
+  'XrrrrrrX',
+  '.XrrrrX.',
+  '..XXXX..',
+];
+const ROCK_PAL = { r: C.rock, X: C.rockD, w: C.rockHi };
+
+const BUSH = [
+  '.GGGG.',
+  'GGGGGG',
+  'GGjGGG',
+  'GGGGGG',
+  '.GGGG.',
+];
+const BUSH_PAL = { G: C.grassD, j: C.grass2 };
+
+// Cave / mountain with a black arch (built from rects).
+function Cave({ px = 6, style }) {
+  const rk = C.rock, rd = C.rockD, rh = C.rockHi, bk = C.black;
+  const rects = [
+    [0,10,28,9, rd],
+    [1,7,26,3, rk],
+    [3,4,22,3, rk],
+    [6,1,16,3, rh],
+    [8,0,12,1, rk],
+    // shading bands
+    [1,13,26,1, rd],
+    [3,5,22,1, rh],
+    // arch entrance
+    [11,8,6,11, bk],
+    [10,9,8,2, bk],
+    [12,6,4,2, bk],
+    // little stones
+    [2,17,3,2, rd],[23,17,3,2, rd],
+  ];
+  return <Pix rects={rects} px={px} style={style} />;
+}
+
+// Work post marker â€” a little flag on a pole.
+const POST = [
+  '.fffff.',
+  '.fffff.',
+  '.ffX...',
+  '..X....',
+  '..X....',
+  '.XXX...',
+];
+function postPal(flag) { return { f: flag, X: C.brown }; }
+
+// â”€â”€ Reusable scene helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// A walking sprite that alternates two frames based on global time.
+function Walker({ frames, palette, px, x, y, period = 0.28, style }) {
+  const t = useTime();
+  const f = Math.floor(t / period) % frames.length;
+  const bob = (Math.floor(t / period) % 2) ? -px : 0;
+  return <PixelArt grid={frames[f]} palette={palette} px={px} style={{ left: x, top: y + bob, ...style }} />;
+}
+
+// Floating sparkle that twinkles.
+function Twinkle({ x, y, px = 3, color = C.white, period = 0.5 }) {
+  const t = useTime();
+  const on = Math.floor(t / period) % 2 === 0;
+  const pal = { w: color };
+  return <PixelArt grid={STAR} palette={pal} px={px} style={{ left: x, top: y, opacity: on ? 1 : 0.25, transform: `scale(${on ? 1 : 0.7})` }} />;
+}
+
+// â”€â”€ Typography / chrome â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const FONT = "'Press Start 2P', monospace";
+
+function PixelText({ children, size = 24, color = C.white, shadow = C.black, style, align = 'left', letterSpacing = '0.02em' }) {
+  return (
+    <div style={{
+      fontFamily: FONT,
+      fontSize: size,
+      color,
+      lineHeight: 1.5,
+      letterSpacing,
+      textAlign: align,
+      textShadow: shadow ? `${Math.max(2, size/8)}px ${Math.max(2, size/8)}px 0 ${shadow}` : 'none',
+      imageRendering: 'pixelated',
+      ...style,
+    }}>
+      {children}
+    </div>
+  );
+}
+
+// NES-style message box: black field, doubled white border.
+function DialogBox({ children, style }) {
+  return (
+    <div style={{
+      position: 'absolute',
+      background: C.black,
+      border: `4px solid ${C.white}`,
+      boxShadow: `0 0 0 4px ${C.black}, 0 0 0 8px ${C.white}`,
+      padding: '22px 28px',
+      ...style,
+    }}>
+      {children}
+    </div>
+  );
+}
+
+// â”€â”€ Overworld grass background with retro texture + tufts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const TUFTS = [
+  [120,540],[300,180],[520,610],[760,90],[980,470],[1120,300],
+  [210,360],[640,260],[860,640],[1180,560],[40,200],[440,520],
+  [700,420],[1020,140],[360,660],[900,330],[160,90],[600,560],
+];
+function GrassBG({ children, style }) {
+  return (
+    <div style={{
+      position: 'absolute', inset: 0,
+      backgroundColor: C.grass,
+      backgroundImage: `repeating-linear-gradient(0deg, ${C.grass} 0 6px, ${C.grass2} 6px 8px), repeating-linear-gradient(90deg, rgba(0,0,0,0) 0 30px, rgba(0,0,0,0.04) 30px 32px)`,
+      overflow: 'hidden',
+      ...style,
+    }}>
+      {TUFTS.map((p, i) => (
+        <div key={i} style={{ position: 'absolute', left: p[0], top: p[1] }}>
+          <PixelArt grid={['.X.','XXX','X.X']} palette={{ X: C.grassD }} px={3} />
+        </div>
+      ))}
+      {children}
+    </div>
+  );
+}
+
+// â”€â”€ HUD bar (Zelda-style status strip) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function IconRow({ grid, palette, px, count, label, gap = 10 }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap }}>
+      <div style={{ position: 'relative', width: grid[0].length * px, height: grid.length * px }}>
+        <PixelArt grid={grid} palette={palette} px={px} />
+      </div>
+      <PixelText size={16} color={C.white}>{label ? label : ''}{count}</PixelText>
+    </div>
+  );
+}
+
+// Hearts row: `full` of `total` filled.
+function Hearts({ full, total, px = 4 }) {
+  const items = [];
+  for (let i = 0; i < total; i++) {
+    items.push(
+      <div key={i} style={{ position: 'relative', width: HEART[0].length * px, height: HEART.length * px }}>
+        <PixelArt grid={HEART} palette={i < full ? HEART_PAL : HEART_EMPTY_PAL} px={px} />
+      </div>
+    );
+  }
+  return <div style={{ display: 'flex', gap: px }}>{items}</div>;
+}
+
+// â”€â”€ Scene wrapper with cross-fade â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function Scene({ start, end, fade = 0.5, children }) {
+  return (
+    <Sprite start={start} end={end}>
+      {({ localTime, duration }) => {
+        let op = 1;
+        const exit = duration - fade;
+        if (localTime < fade) op = clamp(localTime / fade, 0, 1);
+        else if (localTime > exit) op = clamp((duration - localTime) / fade, 0, 1);
+        return (
+          <div style={{ position: 'absolute', inset: 0, opacity: op }}>
+            {typeof children === 'function' ? children({ localTime, duration }) : children}
+          </div>
+        );
+      }}
+    </Sprite>
+  );
+}
+
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+//  Scene helpers
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const CHECK = ['.......X','......XX','.....XX.','X...XX..','XX.XX...','.XXX....','..X.....'];
+const CHECK_PAL = { X: '#7CFF6B' };
+
+function SpriteBox({ grid, pal, px, glow, style }) {
+  return (
+    <div style={{ position: 'relative', width: grid[0].length * px, height: grid.length * px, ...style }}>
+      <PixelArt grid={grid} palette={pal} px={px} glow={glow} />
+    </div>
+  );
+}
+
+const STAR_POS = Array.from({ length: 60 }, (_, i) => {
+  const x = ((i * 139 + 37) % 128) * 10;
+  const y = ((i * 89 + 11) % 70) * 10;
+  return [x, y, i % 3 === 0];
+});
+function StarField() {
+  const t = useTime();
+  return (
+    <React.Fragment>
+      {STAR_POS.map((s, i) => {
+        const on = s[2] ? Math.floor(t * 2 + i) % 2 === 0 : true;
+        return <div key={i} style={{ position: 'absolute', left: s[0], top: s[1], width: s[2] ? 3 : 2, height: s[2] ? 3 : 2, background: '#cfd2ff', opacity: on ? 0.9 : 0.25 }} />;
+      })}
+    </React.Fragment>
+  );
+}
+
+const LOG_LINES = [
+  '[orchestrator] session start',
+  '> scan ~/.claude/projects',
+  'spawn subagent: scout',
+  'tool_use: Grep "parser"',
+  'subagent: planner running',
+  'tool_use: Edit lib/parser.js',
+  'skill: take-this invoked',
+  'tool_use: Bash node server.js',
+  'compacting context window...',
+  'agentDone: review  ok',
+  'tool_use: WebFetch  docs',
+  'spawn subagent: implement',
+  'tokens: 184213 / 200000',
+  'subagent: harden running',
+  'tool_use: Edit public/game.js',
+  'agentDone: refactor  ok',
+  'tool_use: mcp__db query',
+  'spawn subagent: ui-polish',
+];
+
+function NameTag({ x, y, text, color }) {
+  return (
+    <div style={{ position: 'absolute', left: x, top: y, transform: 'translateX(-50%)' }}>
+      <div style={{ background: C.black, border: `2px solid ${color}`, padding: '4px 8px' }}>
+        <PixelText size={11} color={color} shadow={null}>{text}</PixelText>
+      </div>
+    </div>
+  );
+}
+
+function ItemSlot({ label, children, glow }) {
+  return (
+    <div style={{ position: 'relative' }}>
+      <div style={{ position: 'absolute', top: -18, left: '50%', transform: 'translateX(-50%)' }}>
+        <PixelText size={9} color={C.gold} shadow={null}>{label}</PixelText>
+      </div>
+      <div style={{ width: 66, height: 66, border: `3px solid ${C.steelD}`, background: '#0a0d16', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: glow ? `0 0 18px ${glow}` : 'none' }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ItemCard({ grid, pal, px, name, desc, active }) {
+  return (
+    <div style={{
+      width: 200, background: active ? '#1b2233' : '#10131c',
+      border: `4px solid ${active ? C.gold : '#2a3142'}`,
+      padding: '20px 12px 18px', textAlign: 'center',
+      boxShadow: active ? `0 0 0 3px ${C.black}, 0 0 26px rgba(255,207,58,0.55)` : 'none',
+    }}>
+      <div style={{ height: 96, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <SpriteBox grid={grid} pal={pal} px={px} glow={active ? C.gold : undefined} />
+      </div>
+      <div style={{ height: 10 }} />
+      <PixelText size={13} color={C.gold} align="center">{name}</PixelText>
+      <div style={{ height: 12 }} />
+      <PixelText size={10} color="#aab0c2" align="center" shadow={null}>{desc}</PixelText>
+    </div>
+  );
+}
+
+function ModeBadge({ sigil, sigilColor, title, desc, active }) {
+  return (
+    <div style={{
+      width: 312, background: active ? '#161b29' : '#0e1119',
+      border: `4px solid ${active ? sigilColor : '#262d3c'}`,
+      padding: '24px 22px', boxShadow: active ? `0 0 24px ${sigilColor}55` : 'none',
+    }}>
+      <PixelText size={20} color={sigilColor}>{sigil} {title}</PixelText>
+      <div style={{ height: 16 }} />
+      <PixelText size={11} color="#aab0c2" shadow={null} style={{ lineHeight: 1.9 }}>{desc}</PixelText>
+    </div>
+  );
+}
+
+// Reusable overworld establishing backdrop.
+function OverworldBase({ children }) {
+  return (
+    <GrassBG>
+      <div style={{ position: 'absolute', left: 528, top: 24 }}><Cave px={8} style={{ position: 'relative' }} /></div>
+      <div style={{ position: 'absolute', left: 90, top: 470 }}><SpriteBox grid={TREE} pal={TREE_PAL} px={8} /></div>
+      <div style={{ position: 'absolute', left: 1060, top: 150 }}><SpriteBox grid={TREE} pal={TREE_PAL} px={8} /></div>
+      <div style={{ position: 'absolute', left: 150, top: 200 }}><SpriteBox grid={TREE} pal={TREE_PAL} px={7} /></div>
+      <div style={{ position: 'absolute', left: 1080, top: 540 }}><SpriteBox grid={ROCK} pal={ROCK_PAL} px={7} /></div>
+      <div style={{ position: 'absolute', left: 260, top: 600 }}><SpriteBox grid={BUSH} pal={BUSH_PAL} px={7} /></div>
+      <div style={{ position: 'absolute', left: 940, top: 620 }}><SpriteBox grid={ROCK} pal={ROCK_PAL} px={6} /></div>
+      {children}
+    </GrassBG>
+  );
+}
+
+// A subagent NPC: walks out of cave â†’ posts â†’ works â†’ poofs with a check.
+function AgentNPC({ te, postX, tag, color, dark }) {
+  if (te < 0 || te > 3.4) return null;
+  const caveX = 640, caveY = 184, postY = 392;
+  const wp = Easing.easeInOutQuad(clamp(te / 1.2, 0, 1));
+  const cx = caveX + (postX - caveX) * wp;
+  const cy = caveY + (postY - caveY) * wp;
+  const working = te >= 1.2 && te < 2.5;
+  const poof = te >= 2.5;
+  const pp = clamp((te - 2.5) / 0.6, 0, 1);
+  const px = 6, w = 16 * px, h = 16 * px;
+  const bob = working ? Math.sin(te * 9) * 3 : 0;
+  const left = cx - w / 2, top = cy - h + bob;
+  const scale = poof ? 1 + pp * 0.7 : 1;
+  const op = poof ? 1 - pp : 1;
+  return (
+    <React.Fragment>
+      <div style={{ position: 'absolute', left, top, transform: `scale(${scale})`, transformOrigin: 'center bottom', opacity: op }}>
+        <SpriteBox grid={npcGrid()} pal={npcPal(color, dark)} px={px} />
+      </div>
+      {!poof &&
+        <div style={{ position: 'absolute', left: cx, top: top - 24, transform: 'translateX(-50%)' }}>
+          <div style={{ background: C.black, border: `2px solid ${color}`, padding: '3px 7px' }}>
+            <PixelText size={9} color={color} shadow={null}>{tag}</PixelText>
+          </div>
+        </div>}
+      {working && <Twinkle x={cx + 22} y={top - 4} px={3} color={C.gold} period={0.3} />}
+      {poof &&
+        <div style={{ position: 'absolute', left: cx - 24, top: cy - h - 8, opacity: 1 - pp * 0.3, transform: `translateY(${-pp * 18}px)` }}>
+          <SpriteBox grid={CHECK} pal={CHECK_PAL} px={6} />
+        </div>}
+    </React.Fragment>
+  );
+}
+
+// Updates the root data-screen-label with the timestamp every second.
+function TimeLabel() {
+  const t = useTime();
+  const sec = Math.floor(t);
+  React.useEffect(() => {
+    const el = document.querySelector('[data-screen-label]');
+    if (el) el.setAttribute('data-screen-label', `00:${String(sec).padStart(2, '0')}`);
+  }, [sec]);
+  return null;
+}
+
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+//  Scenes
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// S1 â€” Title card
+function S1Title({ t }) {
+  const triS = animate({ from: 0, to: 1, start: 0.2, end: 1.15, ease: Easing.easeOutBack })(t);
+  const triBob = Math.sin(t * 2) * 7;
+  const glow = 0.55 + 0.45 * Math.abs(Math.sin(t * 1.6));
+  const titleOp = clamp((t - 0.8) / 0.7, 0, 1);
+  const titleY = (1 - Easing.easeOutCubic(clamp((t - 0.8) / 0.7, 0, 1))) * 24;
+  const subOp = clamp((t - 1.7) / 0.6, 0, 1);
+  const blink = Math.floor(t * 1.6) % 2 === 0;
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 42%, #16163180 0%, #0b0b12 72%)' }}>
+      <StarField />
+      <div style={{ position: 'absolute', left: 565, top: 118 + triBob, transform: `scale(${triS})`, transformOrigin: 'center', opacity: clamp(t / 0.4, 0, 1) }}>
+        <PixelArt grid={TRIFORCE} palette={TRIFORCE_PAL} px={10} glow={`rgba(255,207,58,${glow})`} />
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 330, textAlign: 'center', opacity: titleOp, transform: `translateY(${titleY}px)` }}>
+        <PixelText size={62} color={C.gold} align="center" letterSpacing="0.04em" shadow={C.brownD}>AGENT QUEST</PixelText>
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 440, textAlign: 'center', opacity: subOp }}>
+        <PixelText size={16} color={C.white} align="center" shadow={C.black}>A NES-STYLE VISUALIZER FOR CLAUDE CODE</PixelText>
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 560, textAlign: 'center', opacity: subOp * (blink ? 1 : 0.25) }}>
+        <PixelText size={13} color={C.grassHi} align="center" shadow={C.black}>â— PRESS START</PixelText>
+      </div>
+    </div>
+  );
+}
+
+// S2 â€” The opaque problem: a wall of logs
+function S2Dark({ t }) {
+  const boxOp = clamp(t / 0.5, 0, 1);
+  const scroll = t * 78;
+  const lineH = 30;
+  const dim = clamp((t - 3.6) / 1.2, 0, 1); // darken toward the end
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#06060b' }}>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 70, textAlign: 'center' }}>
+        <PixelText size={18} color={C.white} align="center" shadow={C.black}>YOUR AGENTS ARE WORKINGâ€¦</PixelText>
+      </div>
+      {/* terminal */}
+      <div style={{ position: 'absolute', left: 290, top: 130, width: 700, height: 420, background: '#04040a', border: `4px solid #2a3142`, opacity: boxOp, overflow: 'hidden' }}>
+        <div style={{ height: 30, background: '#11151f', borderBottom: '3px solid #2a3142', display: 'flex', alignItems: 'center', paddingLeft: 12, gap: 8 }}>
+          <div style={{ width: 10, height: 10, background: '#e23b3b' }} />
+          <div style={{ width: 10, height: 10, background: '#ffcf3a' }} />
+          <div style={{ width: 10, height: 10, background: '#3aa133' }} />
+          <div style={{ marginLeft: 10 }}><PixelText size={9} color="#7e8597" shadow={null}>~/.claude/projects</PixelText></div>
+        </div>
+        <div style={{ position: 'relative', height: 386 }}>
+          {LOG_LINES.map((ln, i) => {
+            const N = LOG_LINES.length;
+            const period = N * lineH;
+            const top = 386 - ((scroll + i * lineH) % period);
+            const isTool = ln.indexOf('tool_use') === 0;
+            const isAgent = ln.indexOf('spawn') === 0 || ln.indexOf('subagent') === 0 || ln.indexOf('agentDone') === 0;
+            const col = isTool ? '#6fa0ff' : isAgent ? '#7CFF6B' : ln.indexOf('skill') === 0 ? '#ffcf3a' : '#5f7a5f';
+            const fade = top < 12 ? clamp(top / 26 + 0.25, 0, 1) : top > 352 ? clamp((386 - top) / 30, 0, 1) : 1;
+            return (
+              <div key={i} style={{ position: 'absolute', left: 16, top, whiteSpace: 'nowrap', opacity: fade }}>
+                <PixelText size={11} color={col} shadow={null}>{ln}</PixelText>
+              </div>
+            );
+          })}
+          <div style={{ position: 'absolute', left: 16, bottom: 14 }}>
+            <PixelText size={12} color="#cfd6e2" shadow={null}>{Math.floor(t * 2) % 2 === 0 ? '> _' : '>'}</PixelText>
+          </div>
+        </div>
+      </div>
+      {/* confusion overlay */}
+      <div style={{ position: 'absolute', inset: 0, background: '#000', opacity: dim * 0.5, pointerEvents: 'none' }} />
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 590, textAlign: 'center', opacity: clamp((t - 3.2) / 0.8, 0, 1) }}>
+        <PixelText size={15} color="#9aa0b2" align="center" shadow={C.black}>â€¦but all you get is a wall of logs.</PixelText>
+      </div>
+    </div>
+  );
+}
+
+// S3 â€” Transform into an overworld
+function S3Reveal({ t }) {
+  const grassScale = animate({ from: 0.25, to: 1, start: 0, end: 0.9, ease: Easing.easeOutCubic })(t);
+  const grassOp = clamp(t / 0.45, 0, 1);
+  const caveY = animate({ from: -260, to: 24, start: 0.6, end: 1.5, ease: Easing.easeOutBack })(t);
+  const heroY = interpolate([1.5, 3.6], [150, 372], Easing.easeInOutQuad)(t);
+  const capOp = clamp((t - 2.4) / 0.6, 0, 1);
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#0b0b12' }}>
+      <div style={{ position: 'absolute', inset: 0, opacity: grassOp, transform: `scale(${grassScale})`, transformOrigin: 'center' }}>
+        <GrassBG>
+          <div style={{ position: 'absolute', left: 528, top: caveY }}><Cave px={8} style={{ position: 'relative' }} /></div>
+          <div style={{ position: 'absolute', left: 90, top: 470 }}><SpriteBox grid={TREE} pal={TREE_PAL} px={8} /></div>
+          <div style={{ position: 'absolute', left: 1060, top: 150 }}><SpriteBox grid={TREE} pal={TREE_PAL} px={8} /></div>
+          <div style={{ position: 'absolute', left: 1080, top: 540 }}><SpriteBox grid={ROCK} pal={ROCK_PAL} px={7} /></div>
+          {t > 1.4 && <Walker frames={[HERO_DOWN, HERO_DOWN2]} palette={HERO_PAL} px={8} x={640 - 60} y={heroY} />}
+        </GrassBG>
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 596, display: 'flex', justifyContent: 'center', opacity: capOp }}>
+        <div style={{ background: 'rgba(11,11,18,0.82)', padding: '8px 22px' }}>
+          <PixelText size={17} color={C.white} align="center" shadow={C.black}>So watch them adventure instead.</PixelText>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// S4 â€” Link = the orchestrator
+function S4Link({ t }) {
+  const heroX = interpolate([0, 2.2], [180, 540], Easing.easeInOutQuad)(t);
+  const walking = t < 2.2;
+  const zoom = 1 + Easing.easeOutCubic(clamp((t - 2.4) / 2.5, 0, 1)) * 0.06;
+  const calloutOp = clamp((t - 2.6) / 0.5, 0, 1);
+  const heroBob = walking ? 0 : Math.sin(t * 3) * 2;
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#0b0b12', overflow: 'hidden' }}>
+      <div style={{ position: 'absolute', inset: 0, transform: `scale(${zoom})`, transformOrigin: '46% 60%' }}>
+        <OverworldBase>
+          {walking
+            ? <Walker frames={[HERO_DOWN, HERO_DOWN2]} palette={HERO_PAL} px={9} x={heroX} y={372} />
+            : <PixelArt grid={HERO_DOWN} palette={HERO_PAL} px={9} style={{ left: heroX, top: 372 + heroBob }} />}
+          <NameTag x={heroX + 72} y={372 - 30} text="LINK" color={C.grassHi} />
+        </OverworldBase>
+      </div>
+      <DialogBox style={{ right: 70, top: 150, width: 360, opacity: calloutOp }}>
+        <PixelText size={15} color={C.gold}>LINK</PixelText>
+        <div style={{ height: 14 }} />
+        <PixelText size={12} color={C.white} shadow={null} style={{ lineHeight: 2 }}>= the orchestrator,</PixelText>
+        <PixelText size={12} color={C.white} shadow={null} style={{ lineHeight: 2 }}>your main session.</PixelText>
+      </DialogBox>
+    </div>
+  );
+}
+
+// S5 â€” Subagents = NPCs
+function S5Agents({ t }) {
+  const posts = [
+    { x: 340, tag: 'SCOUT', color: C.blue, dark: C.blueD, off: 0.4 },
+    { x: 640, tag: 'PLANNER', color: C.purple, dark: C.purpleD, off: 1.6 },
+    { x: 940, tag: 'REVIEW', color: C.orange, dark: '#b8501a', off: 2.8 },
+  ];
+  const capOp = clamp((t - 0.4) / 0.6, 0, 1);
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#0b0b12' }}>
+      <OverworldBase>
+        {posts.map((p, i) => (
+          <div key={'pm' + i} style={{ position: 'absolute', left: p.x - 21, top: 392 }}>
+            <SpriteBox grid={POST} pal={postPal(p.color)} px={6} />
+          </div>
+        ))}
+        {posts.map((p, i) => (
+          <AgentNPC key={i} te={t - p.off} postX={p.x} tag={p.tag} color={p.color} dark={p.dark} />
+        ))}
+      </OverworldBase>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 52, display: 'flex', justifyContent: 'center', opacity: capOp }}>
+        <div style={{ background: 'rgba(11,11,18,0.82)', padding: '10px 26px' }}>
+          <PixelText size={22} color={C.gold} align="center" shadow={C.brownD}>SUBAGENTS = NPCS</PixelText>
+        </div>
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 616, display: 'flex', justifyContent: 'center', opacity: capOp }}>
+        <div style={{ background: 'rgba(11,11,18,0.82)', padding: '8px 22px' }}>
+          <PixelText size={13} color={C.white} align="center" shadow={C.black}>each type gets its own sprite, color &amp; name tag â€” then poofs âœ“ when done</PixelText>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// S6 â€” Skills = the old man â†’ Triforce â†’ B item
+function S6Skill({ t }) {
+  const oldRise = animate({ from: 40, to: 0, start: 0.2, end: 1, ease: Easing.easeOutCubic })(t);
+  const oldOp = clamp((t - 0.2) / 0.7, 0, 1);
+  const dlgOp = clamp((t - 0.9) / 0.5, 0, 1);
+  // triforce arcs from cave to B slot (top-left)
+  const give = clamp((t - 2.0) / 1.5, 0, 1);
+  const ge = Easing.easeInOutCubic(give);
+  const triX = 612 + (60 - 612) * ge;
+  const triY = 150 + (-110 + 240 * (1 - Math.sin(give * Math.PI))) * 0 + (96 - 150) * ge - Math.sin(give * Math.PI) * 120;
+  const inSlot = t >= 3.5;
+  const dlgVisible = t < 3.4;
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#0b0b12' }}>
+      <OverworldBase>
+        {/* old man in the cave mouth */}
+        <div style={{ position: 'absolute', left: 640 - 48, top: 150 + oldRise, opacity: oldOp }}>
+          <SpriteBox grid={OLD_MAN} pal={OLD_PAL} px={6} />
+        </div>
+        {/* hero below, facing up */}
+        <PixelArt grid={HERO_DOWN} palette={HERO_PAL} px={9} style={{ left: 640 - 72, top: 470 }} />
+        {/* flying triforce */}
+        {give > 0 && !inSlot &&
+          <div style={{ position: 'absolute', left: triX, top: triY, transform: `scale(${1 + Math.sin(give * Math.PI) * 0.5})` }}>
+            <PixelArt grid={TRIFORCE} palette={TRIFORCE_PAL} px={6} glow={`rgba(255,207,58,0.9)`} />
+          </div>}
+      </OverworldBase>
+      {/* B item slot, top-left */}
+      <div style={{ position: 'absolute', left: 40, top: 60 }}>
+        <ItemSlot label="B" glow={inSlot ? C.gold : undefined}>
+          {inSlot && <SpriteBox grid={TRIFORCE} pal={TRIFORCE_PAL} px={3} glow={C.gold} />}
+        </ItemSlot>
+      </div>
+      {dlgVisible &&
+        <DialogBox style={{ left: '50%', transform: 'translateX(-50%)', top: 590, width: 560, textAlign: 'center', opacity: dlgOp }}>
+          <PixelText size={20} color={C.gold} align="center">TAKE THIS!</PixelText>
+          <div style={{ height: 16 }} />
+          <PixelText size={11} color={C.white} align="center" shadow={null} style={{ lineHeight: 1.9 }}>A skill is invoked â€” it becomes your B item.</PixelText>
+        </DialogBox>}
+      {inSlot &&
+        <div style={{ position: 'absolute', left: 0, right: 0, top: 596, display: 'flex', justifyContent: 'center' }}>
+          <div style={{ background: 'rgba(11,11,18,0.82)', padding: '8px 22px' }}>
+            <PixelText size={15} color={C.white} align="center" shadow={C.black}>SKILLS = the old man's gift.</PixelText>
+          </div>
+        </div>}
+    </div>
+  );
+}
+
+// S7 â€” Items = tool use
+function S7Items({ t }) {
+  const cards = [
+    { grid: SWORD, pal: SWORD_PAL, px: 7, name: 'SWORD', desc: 'edits' },
+    { grid: BOMB, pal: BOMB_PAL, px: 6, name: 'BOMB', desc: 'shell' },
+    { grid: LANTERN, pal: LANTERN_PAL, px: 6, name: 'LANTERN', desc: 'search' },
+    { grid: SCROLL, pal: SCROLL_PAL, px: 6, name: 'SCROLL', desc: 'web' },
+    { grid: WAND, pal: WAND_PAL, px: 6, name: 'WAND', desc: 'MCP calls' },
+  ];
+  const active = Math.floor(clamp(t - 0.6, 0, 99) / 0.55) % cards.length;
+  const titleOp = clamp(t / 0.5, 0, 1);
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 36%, #16163a 0%, #0b0b12 75%)' }}>
+      <StarField />
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 80, textAlign: 'center', opacity: titleOp }}>
+        <PixelText size={24} color={C.gold} align="center" shadow={C.brownD}>ITEMS = TOOL USE</PixelText>
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 230, display: 'flex', justifyContent: 'center', gap: 22 }}>
+        {cards.map((c, i) => {
+          const appear = clamp((t - (0.5 + i * 0.18)) / 0.4, 0, 1);
+          const sc = 0.6 + Easing.easeOutBack(appear) * 0.4;
+          return (
+            <div key={i} style={{ opacity: appear, transform: `scale(${sc})`, transformOrigin: 'center top' }}>
+              <ItemCard grid={c.grid} pal={c.pal} px={c.px} name={c.name} desc={c.desc} active={t > 1.8 && i === active} />
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 560, textAlign: 'center', opacity: clamp((t - 1.4) / 0.6, 0, 1) }}>
+        <PixelText size={13} color={C.white} align="center" shadow={C.black}>every tool call equips the right item.</PixelText>
+      </div>
+    </div>
+  );
+}
+
+// S8 â€” The HUD
+function S8Hud({ t }) {
+  const slide = animate({ from: -150, to: 0, start: 0, end: 0.6, ease: Easing.easeOutCubic })(t);
+  const tokens = Math.floor(animate({ from: 0, to: 18420, start: 0.4, end: 4.4, ease: Easing.easeOutQuad })(t));
+  const agents = Math.floor(animate({ from: 0, to: 7, start: 0.6, end: 3.8 })(t));
+  const skills = Math.floor(animate({ from: 0, to: 3, start: 1.2, end: 4 })(t));
+  let full = 8, lowBlink = false, compact = false, pulse = false;
+  if (t < 3.4) { full = Math.round(interpolate([0.6, 3.4], [8, 2])(t)); lowBlink = full <= 2; }
+  else if (t < 3.95) { full = 2; compact = true; }
+  else { full = 8; pulse = Math.sin(t * 14) > 0; }
+  const heartsOp = lowBlink && Math.floor(t * 6) % 2 === 0 ? 0.4 : 1;
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: '#0b0b12' }}>
+      <div style={{ position: 'absolute', inset: 0, filter: 'brightness(0.55)' }}><OverworldBase /></div>
+      {/* HUD strip */}
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 0, transform: `translateY(${slide}px)`, background: C.black, borderBottom: `4px solid ${C.white}`, padding: '20px 30px', display: 'flex', alignItems: 'center', gap: 30 }}>
+        <div style={{ border: `3px solid ${C.steelD}`, padding: '9px 12px', minWidth: 150 }}>
+          <PixelText size={9} color={C.steel} shadow={null}>QUEST</PixelText>
+          <div style={{ height: 8 }} />
+          <PixelText size={12} color={C.white} shadow={null}>PBI #42</PixelText>
+        </div>
+        <ItemSlot label="B"><SpriteBox grid={TRIFORCE} pal={TRIFORCE_PAL} px={3} /></ItemSlot>
+        <ItemSlot label="A"><SpriteBox grid={SWORD} pal={SWORD_PAL} px={4} /></ItemSlot>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <IconRow grid={RUPEE} palette={RUPEE_PAL} px={4} count={tokens} label="x" />
+          <IconRow grid={KEY} palette={KEY_PAL} px={4} count={agents} label="x" />
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <IconRow grid={TRIFORCE} palette={TRIFORCE_PAL} px={3} count={skills} label="x" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <PixelText size={9} color={C.red} shadow={null}>-LIFE-</PixelText>
+            <div style={{ opacity: heartsOp, transform: pulse ? 'scale(1.08)' : 'scale(1)' }}>
+              <Hearts full={full} total={8} px={3} />
+            </div>
+          </div>
+        </div>
+        {compact &&
+          <div style={{ position: 'absolute', right: 40, top: 30 }}>
+            <PixelText size={16} color={C.gold}>COMPACT!</PixelText>
+          </div>}
+      </div>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 360, textAlign: 'center' }}>
+        <PixelText size={15} color={C.white} align="center" shadow={C.black} style={{ lineHeight: 2.4 }}>rupees = output tokens</PixelText>
+        <PixelText size={15} color={C.white} align="center" shadow={C.black} style={{ lineHeight: 2.4 }}>keys = agents Â· triforces = skills</PixelText>
+        <PixelText size={15} color={C.red} align="center" shadow={C.black} style={{ lineHeight: 2.4 }}>hearts = context budget</PixelText>
+        <div style={{ height: 22 }} />
+        <PixelText size={11} color="#9aa0b2" align="center" shadow={null}>the LIFE bar drains as tokens fill â€” and refills on compact.</PixelText>
+      </div>
+    </div>
+  );
+}
+
+// S9 â€” Modes + outro CTA
+function S9Outro({ t }) {
+  const modesIn = t < 3.6;
+  const finalP = clamp((t - 3.4) / 0.7, 0, 1);
+  const triBob = Math.sin(t * 2) * 6;
+  const glow = 0.55 + 0.45 * Math.abs(Math.sin(t * 1.8));
+  return (
+    <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 44%, #16163180 0%, #0b0b12 74%)' }}>
+      <StarField />
+      {modesIn &&
+        <div style={{ position: 'absolute', left: 0, right: 0, top: 250, display: 'flex', justifyContent: 'center', gap: 26, opacity: 1 - finalP }}>
+          {[
+            { sigil: 'â–®â–¶', sc: C.grassHi, ti: 'REPLAY', de: 'pick a session and\nwatch it play out.' },
+            { sigil: 'â—', sc: C.red, ti: 'LIVE', de: 'tails the active session\nin real time.' },
+            { sigil: 'â—‡', sc: C.blue, ti: 'ALL', de: 'cross-project board of\nwho is running now.' },
+          ].map((m, i) => {
+            const ap = clamp((t - (0.3 + i * 0.35)) / 0.5, 0, 1);
+            return (
+              <div key={i} style={{ opacity: ap, transform: `translateY(${(1 - Easing.easeOutCubic(ap)) * 30}px)` }}>
+                <ModeBadge sigil={m.sigil} sigilColor={m.sc} title={m.ti} desc={m.de} active={Math.floor(t * 1.4) % 3 === i} />
+              </div>
+            );
+          })}
+        </div>}
+      {modesIn &&
+        <div style={{ position: 'absolute', left: 0, right: 0, top: 110, textAlign: 'center', opacity: (1 - finalP) * clamp(t / 0.5, 0, 1) }}>
+          <PixelText size={22} color={C.gold} align="center" shadow={C.brownD}>THREE WAYS TO WATCH</PixelText>
+        </div>}
+      {finalP > 0 &&
+        <div style={{ position: 'absolute', inset: 0, opacity: finalP }}>
+          <div style={{ position: 'absolute', left: 565, top: 130 + triBob, transform: `scale(${0.8 + finalP * 0.2})`, transformOrigin: 'center' }}>
+            <PixelArt grid={TRIFORCE} palette={TRIFORCE_PAL} px={10} glow={`rgba(255,207,58,${glow})`} />
+          </div>
+          <div style={{ position: 'absolute', left: 0, right: 0, top: 340, textAlign: 'center' }}>
+            <PixelText size={54} color={C.gold} align="center" letterSpacing="0.04em" shadow={C.brownD}>AGENT QUEST</PixelText>
+          </div>
+          <DialogBox style={{ left: '50%', transform: 'translateX(-50%)', top: 450, width: 620, textAlign: 'center' }}>
+            <PixelText size={15} color={C.grassHi} align="center">npm start  â†’  127.0.0.1:7777</PixelText>
+            <div style={{ height: 16 }} />
+            <PixelText size={11} color={C.white} align="center" shadow={null} style={{ lineHeight: 1.9 }}>read-only Â· no network Â· zero dependencies</PixelText>
+          </DialogBox>
+        </div>}
+    </div>
+  );
+}
+
+// â”€â”€ (unused) debug board â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function DebugBoard() {
+  const items = [
+    ['HERO', HERO_DOWN, HERO_PAL, 8],
+    ['NPC', npcGrid(), npcPal(C.blue, C.blueD), 8],
+    ['NPC2', npcGrid(), npcPal(C.purple, C.purpleD), 8],
+    ['OLD', OLD_MAN, OLD_PAL, 8],
+    ['HEART', HEART, HEART_PAL, 6],
+    ['RUPEE', RUPEE, RUPEE_PAL, 6],
+    ['KEY', KEY, KEY_PAL, 6],
+    ['TRI', TRIFORCE, TRIFORCE_PAL, 6],
+    ['SWORD', SWORD, SWORD_PAL, 6],
+    ['BOMB', BOMB, BOMB_PAL, 6],
+    ['LANT', LANTERN, LANTERN_PAL, 6],
+    ['SCROLL', SCROLL, SCROLL_PAL, 6],
+    ['WAND', WAND, WAND_PAL, 6],
+    ['TREE', TREE, TREE_PAL, 6],
+    ['ROCK', ROCK, ROCK_PAL, 6],
+    ['BUSH', BUSH, BUSH_PAL, 6],
+    ['POST', POST, postPal(C.blue), 6],
+  ];
+  return (
+    <GrassBG>
+      <div style={{ position: 'absolute', left: 40, top: 80, display: 'flex', flexWrap: 'wrap', gap: 50, width: 1180 }}>
+        {items.map(([name, grid, pal, px], i) => (
+          <div key={i} style={{ position: 'relative', width: 120, height: 150 }}>
+            <PixelText size={10} color={C.white}>{name}</PixelText>
+            <div style={{ position: 'absolute', left: 0, top: 30 }}>
+              <PixelArt grid={grid} palette={pal} px={px} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{ position: 'absolute', left: 40, top: 30 }}>
+        <Cave px={6} style={{ position: 'relative' }} />
+      </div>
+    </GrassBG>
+  );
+}
+
+function AgentQuest() {
+  return (
+    <Stage width={1280} height={720} duration={63} background={C.black} persistKey="agentquest">
+      <TimeLabel />
+      <Scene start={0} end={7.8} fade={0.6}>{({ localTime }) => <S1Title t={localTime} />}</Scene>
+      <Scene start={7.4} end={14.6} fade={0.6}>{({ localTime }) => <S2Dark t={localTime} />}</Scene>
+      <Scene start={14.1} end={21.2} fade={0.6}>{({ localTime }) => <S3Reveal t={localTime} />}</Scene>
+      <Scene start={20.8} end={28.4} fade={0.6}>{({ localTime }) => <S4Link t={localTime} />}</Scene>
+      <Scene start={28} end={37.2} fade={0.6}>{({ localTime }) => <S5Agents t={localTime} />}</Scene>
+      <Scene start={36.8} end={44.8} fade={0.6}>{({ localTime }) => <S6Skill t={localTime} />}</Scene>
+      <Scene start={44.4} end={51.6} fade={0.6}>{({ localTime }) => <S7Items t={localTime} />}</Scene>
+      <Scene start={51.2} end={58.4} fade={0.6}>{({ localTime }) => <S8Hud t={localTime} />}</Scene>
+      <Scene start={58} end={63} fade={0.6}>{({ localTime }) => <S9Outro t={localTime} />}</Scene>
+    </Stage>
+  );
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { AgentQuest };
+window.AgentQuest = AgentQuest;
+
+
+
+
+    // Mount
+    const container = document.getElementById('root');
+    const root = ReactDOM.createRoot(container);
+    root.render(React.createElement(AgentQuest, null));
+  </script>
+</body>
+</html>

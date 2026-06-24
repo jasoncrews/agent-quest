@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="docs/preview.svg" alt="Agent Quest — NES-style visualizer for Claude Code" width="860">
+</p>
+<p align="center">
+  <a href="https://jasoncrews.github.io/agent-quest/"><b>▶ Live Demo</b></a>
+  &nbsp;·&nbsp;
+  <code>npm start</code> to run locally on <code>127.0.0.1:7777</code>
+</p>
+
+---
+
 # ▲ Agent Quest — a NES-Zelda visualizer for Claude Code
 
 Watch your Claude Code agents adventure together. Each orchestration session is
